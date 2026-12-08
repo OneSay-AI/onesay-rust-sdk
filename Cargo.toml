@@ -1,0 +1,22 @@
+[package]
+name = "onesay-sdk"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "OneSay Rust SDK: zero-dependency Control API client, canonical Consent & webhooks, RFC 8628 hardware pairing, and LiveKit-native RTC TokenSource composition."
+repository = "https://github.com/OneSay-AI/onesay-rust-sdk"
+homepage = "https://developers.onesay.com"
+readme = "README.md"
+
+[lib]
+name = "onesay_sdk"
+path = "src/lib.rs"
+
+[features]
+default = []
+# Optional marker feature for LiveKit Room composition helpers and examples.
+# Applications add the unmodified upstream `livekit` crate (https://github.com/livekit/rust-sdks)
+# to their own Cargo.toml so `onesay-sdk` stays 100% zero-dependency and offline-buildable.
+livekit = []
+
+[dependencies]
