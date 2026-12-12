@@ -1,20 +1,20 @@
-// Code generated from OneSay canonical specs (SHA-256: b490e97693f43980d10ce8b0c3d2f4725f34b5d8b5a480b7131ee0d18791e64f). DO NOT EDIT.
+// Code generated from OneSay canonical specs (SHA-256: 57138b3a1336bbc4923ae70efc426ac44cb43eb7efde3582257954776ff03efa). DO NOT EDIT.
 
 use std::fmt;
 use std::net::Ipv6Addr;
 
-pub const ONESAY_SPEC_SHA256: &str = "b490e97693f43980d10ce8b0c3d2f4725f34b5d8b5a480b7131ee0d18791e64f";
+pub const ONESAY_SPEC_SHA256: &str = "57138b3a1336bbc4923ae70efc426ac44cb43eb7efde3582257954776ff03efa";
 pub const DEFAULT_PRODUCTION_BASE_URL: &str = "https://api.onesay.com";
-pub const CURRENT_CONTRACT_PROTOCOL: u32 = 6;
+pub const CURRENT_CONTRACT_PROTOCOL: u32 = 8;
 pub const SDK_CONTRACT_PROTOCOL: u32 = 5;
 pub const OPERATION_COUNT: usize = 193;
-pub const ERROR_CODE_COUNT: usize = 99;
+pub const ERROR_CODE_COUNT: usize = 104;
 pub const REGISTRY_DIGEST_HEADER: &str = "OneSay-Registry-Digest";
 pub const IDEMPOTENCY_KEY_HEADER: &str = "Idempotency-Key";
 pub const DELEGATION_ID_HEADER: &str = "OneSay-Delegation-Id";
 pub const REQUEST_ID_HEADER: &str = "X-OneSay-Request-ID";
 
-static SERVED_CONTRACT_PROTOCOLS: &[u32] = &[5, 6];
+static SERVED_CONTRACT_PROTOCOLS: &[u32] = &[5, 6, 7, 8];
 static FORBIDDEN_CLIENT_CREDENTIAL_PREFIXES: &[&str] = &["osp_"];
 
 pub fn served_contract_protocols() -> &'static [u32] {
@@ -258,6 +258,8 @@ static CONTRACT_PROTOCOLS: &[ContractProtocolSpec] = &[
     ContractProtocolSpec { version: 4, digest: "7b6208391d017afd946df1f141590365c6c8f66d178eefdda04bf5f0ea257f72", served: false },
     ContractProtocolSpec { version: 5, digest: "b442540b23c2af9877d21bd0a993e9be041fc7970c6f92ea9703a0402a15fbd7", served: true },
     ContractProtocolSpec { version: 6, digest: "a4c96fea09f5a2f0b9dd7587208f2d85a7c51db65a6b53a283a3960d8460c24b", served: true },
+    ContractProtocolSpec { version: 7, digest: "24a36dbdc049996010ac0bfe5a209967d9f23dc7f7915a7f979363eb9f1fedd5", served: true },
+    ContractProtocolSpec { version: 8, digest: "4f49b0e27f0fd7c3e158ea8b64a6b3225de862aed4745483342ffbc789b60227", served: true },
 ];
 
 pub fn contract_protocols() -> &'static [ContractProtocolSpec] {
@@ -288,6 +290,9 @@ pub enum OneSayErrorCode {
     AgentControlUnsupported,
     AgentExecutionNotActive,
     AgentOutputDisabled,
+    AgentProfileBindingRequiresRepublish,
+    AgentProfileInvalid,
+    AgentProfileVersionStale,
     AgentVerbatimSpeechUnsupported,
     AppSessionClosed,
     AppSessionExpired,
@@ -309,6 +314,7 @@ pub enum OneSayErrorCode {
     CapabilityNotEnabled,
     CapabilityRegistryMismatch,
     CapabilityRevisionConflict,
+    CapacityBusy,
     CatalogDraftStale,
     ClientAudioCaptureFailed,
     ClientBufferOverflow,
@@ -382,6 +388,7 @@ pub enum OneSayErrorCode {
     TokenExpired,
     TokenInvalid,
     UsagePipelineUnavailable,
+    VisitorBusy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,6 +406,9 @@ static ERROR_CODE_METADATA: &[ErrorCodeMetadata] = &[
     ErrorCodeMetadata { code: OneSayErrorCode::AgentControlUnsupported, wire_code: "agent_control_unsupported", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::AgentExecutionNotActive, wire_code: "agent_execution_not_active", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::AgentOutputDisabled, wire_code: "agent_output_disabled", category: "resource", http_status: Some(409), retryable: false },
+    ErrorCodeMetadata { code: OneSayErrorCode::AgentProfileBindingRequiresRepublish, wire_code: "agent_profile_binding_requires_republish", category: "resource", http_status: Some(409), retryable: false },
+    ErrorCodeMetadata { code: OneSayErrorCode::AgentProfileInvalid, wire_code: "agent_profile_invalid", category: "validation", http_status: Some(422), retryable: false },
+    ErrorCodeMetadata { code: OneSayErrorCode::AgentProfileVersionStale, wire_code: "agent_profile_version_stale", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::AgentVerbatimSpeechUnsupported, wire_code: "agent_verbatim_speech_unsupported", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::AppSessionClosed, wire_code: "app_session_closed", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::AppSessionExpired, wire_code: "app_session_expired", category: "resource", http_status: Some(410), retryable: false },
@@ -420,6 +430,7 @@ static ERROR_CODE_METADATA: &[ErrorCodeMetadata] = &[
     ErrorCodeMetadata { code: OneSayErrorCode::CapabilityNotEnabled, wire_code: "capability_not_enabled", category: "resource", http_status: Some(403), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::CapabilityRegistryMismatch, wire_code: "capability_registry_mismatch", category: "protocol", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::CapabilityRevisionConflict, wire_code: "capability_revision_conflict", category: "resource", http_status: Some(409), retryable: false },
+    ErrorCodeMetadata { code: OneSayErrorCode::CapacityBusy, wire_code: "capacity_busy", category: "quota_rate", http_status: Some(429), retryable: true },
     ErrorCodeMetadata { code: OneSayErrorCode::CatalogDraftStale, wire_code: "catalog_draft_stale", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::ClientAudioCaptureFailed, wire_code: "client_audio_capture_failed", category: "client_esp32", http_status: None, retryable: true },
     ErrorCodeMetadata { code: OneSayErrorCode::ClientBufferOverflow, wire_code: "client_buffer_overflow", category: "client_esp32", http_status: None, retryable: false },
@@ -493,6 +504,7 @@ static ERROR_CODE_METADATA: &[ErrorCodeMetadata] = &[
     ErrorCodeMetadata { code: OneSayErrorCode::TokenExpired, wire_code: "token_expired", category: "authentication", http_status: Some(401), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::TokenInvalid, wire_code: "token_invalid", category: "authentication", http_status: Some(401), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::UsagePipelineUnavailable, wire_code: "usage_pipeline_unavailable", category: "quota_rate", http_status: Some(503), retryable: true },
+    ErrorCodeMetadata { code: OneSayErrorCode::VisitorBusy, wire_code: "visitor_busy", category: "quota_rate", http_status: Some(429), retryable: false },
 ];
 
 impl OneSayErrorCode {
@@ -2178,7 +2190,7 @@ static OPERATIONS: &[OperationSpec] = &[
         auth: OneSayAuthMode::Bearer,
         idempotency: OneSayIdempotencyMode::None,
         minimum_protocol: 1,
-        admits_registry_digest: false,
+        admits_registry_digest: true,
         is_device_principal: false,
         has_request_body: false,
         path_params: &["connection_id"],
@@ -3725,6 +3737,7 @@ static PROTOCOL_DECLARATION_OPERATIONS: &[OneSayOperationId] = &[
     OneSayOperationId::GetPayOrder,
     OneSayOperationId::GetProjectDeviceConfiguration,
     OneSayOperationId::GetPublishedCatalog,
+    OneSayOperationId::GetRtcMediaKeys,
     OneSayOperationId::GetVoiceWidget,
     OneSayOperationId::GetVoiceWidgetPublicConfig,
     OneSayOperationId::GetWebhookEndpoint,

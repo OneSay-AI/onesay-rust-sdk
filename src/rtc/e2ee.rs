@@ -422,13 +422,19 @@ impl PollerCore {
         // Validate all receiver and sender entries up front before mutating keyring.
         let mut validated_receivers = Vec::new();
         for recv in &res.receivers {
-            let entries = validate_media_key_entries(&recv.keys, &recv.publisher_identity)?;
+            let entries = validate_media_key_entries(
+                recv.keys.as_deref().unwrap_or(&[]),
+                &recv.publisher_identity,
+            )?;
             validated_receivers.extend(entries);
         }
 
         let mut validated_sender = Vec::new();
         if let Some(sender) = &res.sender {
-            let mut entries = validate_media_key_entries(&sender.keys, &sender.publisher_identity)?;
+            let mut entries = validate_media_key_entries(
+                sender.keys.as_deref().unwrap_or(&[]),
+                &sender.publisher_identity,
+            )?;
             entries.sort_by_key(|e| e.epoch);
             validated_sender = entries;
         }

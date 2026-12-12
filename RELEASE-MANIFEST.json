@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "onesay-rust-sdk",
-  "version": "v0.1.0",
+  "version": "v0.2.0",
   "files": [
     {
       "path": ".gitattributes",
@@ -15,13 +15,13 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 2643,
-      "sha256": "fe1a148d4a640f36bb79b4eac5c06e1e39da137fd5862d26d8e1d90db8052a73"
+      "bytes": 3728,
+      "sha256": "e404c1948ed2945651f0c84ff584247f80ae3ae48116128ec799308dddc44c5d"
     },
     {
       "path": "CHANGELOG.zh-CN.md",
-      "bytes": 2483,
-      "sha256": "22183b1b872bfaf2f04c2c5526988b1f3add8e179cf618d63e94b84532147101"
+      "bytes": 3543,
+      "sha256": "9a8779c293fa1d72a923a9896ddc5e12ce805887da3760a788e23b4645cfca1a"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -36,7 +36,7 @@
     {
       "path": "Cargo.toml",
       "bytes": 754,
-      "sha256": "1a495747ca00a2c435d46a840535639afb64b75e429802b0f0ec6d715686c84d"
+      "sha256": "bfde772760d11b1bd89530dd78e8933eaafd6e821ec03cb6f0021921b6ba13ad"
     },
     {
       "path": "LICENSE",
@@ -51,12 +51,12 @@
     {
       "path": "README.md",
       "bytes": 10472,
-      "sha256": "69d99a6522ee96966c900d7264ad05d90b5c2e3c765840979db5b23bd82740fc"
+      "sha256": "e377f315a320cac11a300669013c98dee98d976f05cb261b7df781f1d47f323c"
     },
     {
       "path": "README.zh-CN.md",
       "bytes": 10175,
-      "sha256": "4fff35750c3114aefcfa679b36098be642a7d48072c120b2a80c620dc93498d4"
+      "sha256": "02de60d9ab30302498acb89e0066b20d40e89d555b8637fcf79f259ac35df7d4"
     },
     {
       "path": "SECURITY.md",
@@ -130,13 +130,13 @@
     },
     {
       "path": "src/control/generated/generated_models.rs",
-      "bytes": 133785,
-      "sha256": "708034ca4f5b51fdb345b18f9ce4c1c727b20bf56168c914045abcbc6afd2c9d"
+      "bytes": 136900,
+      "sha256": "f5024bc09fe68ea9c719965442a69abd10d01431fb29d9e7046b5b71c55e8be8"
     },
     {
       "path": "src/control/generated/generated_spec.rs",
-      "bytes": 151738,
-      "sha256": "3e47fd7d69bf76ff510e485bc9e5b48520695e6bc73d271166be1cb39f15eed2"
+      "bytes": 153048,
+      "sha256": "6d369cc90b3aa734f089c216b5ca289d1ceba9bc746a68c23c0db8994d74233b"
     },
     {
       "path": "src/control/idempotency.rs",
@@ -185,8 +185,8 @@
     },
     {
       "path": "src/rtc/e2ee.rs",
-      "bytes": 29709,
-      "sha256": "277a42b2b69f5c6a8018fad1cb3df9ac3e865f64755d3e2b03d0f9ec1945663e"
+      "bytes": 29853,
+      "sha256": "ff25ad65bcd0535f2c75102fc138824a2ba208e6eb2d25de5b535c4c9d386a9b"
     },
     {
       "path": "src/rtc/livekit_bridge.rs",
@@ -200,8 +200,8 @@
     },
     {
       "path": "src/rtc/token_source.rs",
-      "bytes": 52738,
-      "sha256": "a87ab0dd2ab9134451d1d5f4bf5300ffb63f32a629a51251e36c790f37a9b762"
+      "bytes": 52867,
+      "sha256": "2f937ce77a55358ba042d790e3e768975c91bc9342a8230c6360e7e205595666"
     },
     {
       "path": "tests/conformance_tests.rs",
@@ -210,8 +210,8 @@
     },
     {
       "path": "tests/control_client_tests.rs",
-      "bytes": 26584,
-      "sha256": "69f6fb95ff643d62c90c95f761ba396e6c8db358de6f7cebb326a9f0ea720690"
+      "bytes": 26781,
+      "sha256": "a4f74d708494c26e7134d9333facb290c2981d528ef3236502d48ad5043890ee"
     },
     {
       "path": "tests/crypto_and_transport_tests.rs",
@@ -220,8 +220,8 @@
     },
     {
       "path": "tests/rtc_tests.rs",
-      "bytes": 51473,
-      "sha256": "da844e76b011c515c9635f289faaa83d27e4468a0ce172c7a91656873abff39d"
+      "bytes": 51672,
+      "sha256": "7ac94789300314d6b29f42c259250afc8b77d3156c9c55e8a8bda7f9b5d74758"
     }
   ]
 }

@@ -215,21 +215,25 @@ fn server_client_permits_api_key_and_sends_canonical_headers() {
 
 #[test]
 fn protocol_digest_unserved_v7_anonymous_auth_and_204_invariants() {
-    // 1. Unserved protocol version (if present in generated_spec, e.g. v7) must be rejected.
-    if let Some(p7) = lookup_contract_protocol(7) {
-        assert!(!p7.served);
+    // 1. An unserved protocol version present in generated_spec must be rejected: the
+    //    provisional one after the newest served (8 while 5, 6 and 7 are served).
+    if let Some(unserved) = (1..=32)
+        .filter_map(lookup_contract_protocol)
+        .find(|entry| !entry.served)
+    {
+        assert!(!unserved.served);
         let err_ver = OneSayControlClient::anonymous(
-            OneSayClientConfig::new().with_contract_protocol(7),
+            OneSayClientConfig::new().with_contract_protocol(unserved.version),
         )
         .err()
-        .expect("unserved v7 must be rejected at construction");
+        .expect("an unserved protocol must be rejected at construction");
         assert_eq!(err_ver.error_type, "sdk.invalid_input");
 
         let err_dig = OneSayControlClient::anonymous(
-            OneSayClientConfig::new().with_registry_digest(p7.digest),
+            OneSayClientConfig::new().with_registry_digest(unserved.digest),
         )
         .err()
-        .expect("unserved v7 digest must be rejected at construction");
+        .expect("an unserved protocol digest must be rejected at construction");
         assert_eq!(err_dig.error_type, "sdk.invalid_input");
 
         let client = OneSayControlClient::with_bearer_token(
@@ -246,9 +250,9 @@ fn protocol_digest_unserved_v7_anonymous_auth_and_204_invariants() {
                     microphone_source_id: None,
                     agent: None,
                 },
-                Some(&CallOptions::new().with_registry_digest(p7.digest)),
+                Some(&CallOptions::new().with_registry_digest(unserved.digest)),
             )
-            .expect_err("unserved v7 per-call digest must be rejected");
+            .expect_err("an unserved protocol per-call digest must be rejected");
         assert_eq!(err_call.error_type, "sdk.invalid_input");
     }
 
@@ -340,7 +344,7 @@ fn protocol_digest_unserved_v7_anonymous_auth_and_204_invariants() {
         .start_device_agent_call(
             "dev_1",
             &DeviceAgentCallStartRequest {
-                agent_profile: "voice.realtime.v1".to_string(),
+                agent_profile: "call".to_string(),
                 source_id: None,
             },
             Some(&CallOptions::new().with_registry_digest(lookup_contract_protocol(6).unwrap().digest)),

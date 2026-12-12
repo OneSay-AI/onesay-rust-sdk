@@ -710,12 +710,13 @@ fn e2ee_key_poller_stages_future_before_active_hkdf_and_retains_on_429() {
             connection_id: "conn_e2ee_1".to_string(),
             connection_generation: 1,
             media_encryption: "e2ee".to_string(),
+            key_model: None,
             root_version: "1".to_string(),
             issued_at: "2030-01-01T00:00:00Z".to_string(),
-            expires_at: "2030-01-01T02:00:00Z".to_string(),
+            expires_at: Some("2030-01-01T02:00:00Z".to_string()),
             sender: Some(RTCMediaKeySender {
                 publisher_identity: "local_user".to_string(),
-                keys: vec![
+                keys: Some(vec![
                     RTCMediaKeyEntry {
                         epoch: 1,
                         key_index: 1,
@@ -730,18 +731,20 @@ fn e2ee_key_poller_stages_future_before_active_hkdf_and_retains_on_429() {
                         ends_at: "2030-01-01T02:30:00Z".to_string(),
                         key: base64_encode_std(&raw_key_future),
                     },
-                ],
+                ]),
+                current_key: None,
             }),
             receivers: vec![RTCMediaKeyReceiver {
-                publication_id: "pub_agent".to_string(),
+                publication_id: Some("pub_agent".to_string()),
                 publisher_identity: "agent_1".to_string(),
-                keys: vec![RTCMediaKeyEntry {
+                keys: Some(vec![RTCMediaKeyEntry {
                     epoch: 1,
                     key_index: 1,
                     starts_at: "2030-01-01T00:00:00Z".to_string(),
                     ends_at: "2030-01-01T01:00:00Z".to_string(),
                     key: base64_encode_std(&raw_key_recv),
-                }],
+                }]),
+                current_key: None,
             }],
         })
     });
@@ -1061,12 +1064,14 @@ fn e2ee_key_poller_cancels_scheduled_activation_promptly_and_reclaims_handles() 
             connection_id: "conn_cancel".to_string(),
             connection_generation: 1,
             media_encryption: "e2ee".to_string(),
+            key_model: None,
             root_version: "1".to_string(),
             issued_at: "2026-12-08T11:59:00Z".to_string(),
-            expires_at: "2026-12-08T14:00:00Z".to_string(),
+            expires_at: Some("2026-12-08T14:00:00Z".to_string()),
             sender: Some(RTCMediaKeySender {
                 publisher_identity: "part_cancel".to_string(),
-                keys: sender_keys,
+                keys: Some(sender_keys),
+                current_key: None,
             }),
             receivers: vec![],
         })

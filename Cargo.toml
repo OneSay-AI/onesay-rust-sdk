@@ -1,6 +1,6 @@
 [package]
 name = "onesay-sdk"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "OneSay Rust SDK: zero-dependency Control API client, canonical Consent & webhooks, RFC 8628 hardware pairing, and LiveKit-native RTC TokenSource composition."

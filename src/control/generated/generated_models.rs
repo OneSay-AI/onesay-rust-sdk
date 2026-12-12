@@ -1,4 +1,4 @@
-// Code generated from OneSay canonical specs (SHA-256: b490e97693f43980d10ce8b0c3d2f4725f34b5d8b5a480b7131ee0d18791e64f). DO NOT EDIT.
+// Code generated from OneSay canonical specs (SHA-256: 57138b3a1336bbc4923ae70efc426ac44cb43eb7efde3582257954776ff03efa). DO NOT EDIT.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -1677,20 +1677,64 @@ impl RTCMediaKeyEntry {
     }
 }
 
+/// Source schema: RTCMediaKeyGeneration
+#[derive(Debug, Clone, PartialEq)]
+pub struct RTCMediaKeyGeneration {
+    pub key_generation: i64,
+    pub key_index: i32,
+    pub key: String,
+}
+
+impl RTCMediaKeyGeneration {
+    pub const WIRE_FIELDS: &'static [&'static str] = &["key_generation", "key_index", "key"];
+
+    pub fn to_json_value(&self) -> JsonValue {
+        let mut map = BTreeMap::new();
+        map.insert("key_generation".to_string(), JsonValue::Int(self.key_generation));
+        map.insert("key_index".to_string(), JsonValue::Int(i64::from(self.key_index)));
+        map.insert("key".to_string(), JsonValue::String(self.key.clone()));
+        JsonValue::Object(map)
+    }
+
+    pub fn from_json_value(value: &JsonValue) -> Result<Self, JsonError> {
+        let obj = expect_object(value, "RTCMediaKeyGeneration")?;
+        Ok(Self {
+            key_generation: decode_i64_value(require_field(obj, "key_generation", "RTCMediaKeyGeneration")?, "key_generation")?,
+            key_index: decode_i32_value(require_field(obj, "key_index", "RTCMediaKeyGeneration")?, "key_index")?,
+            key: decode_string_value(require_field(obj, "key", "RTCMediaKeyGeneration")?, "key")?,
+        })
+    }
+
+    pub fn to_json_string(&self) -> String {
+        self.to_json_value().to_json_string()
+    }
+
+    pub fn from_json_str(input: &str) -> Result<Self, JsonError> {
+        let parsed = JsonValue::parse(input)?;
+        Self::from_json_value(&parsed)
+    }
+}
+
 /// Source schema: RTCMediaKeySender
 #[derive(Debug, Clone, PartialEq)]
 pub struct RTCMediaKeySender {
     pub publisher_identity: String,
-    pub keys: Vec<RTCMediaKeyEntry>,
+    pub keys: Option<Vec<RTCMediaKeyEntry>>,
+    pub current_key: Option<RTCMediaKeyGeneration>,
 }
 
 impl RTCMediaKeySender {
-    pub const WIRE_FIELDS: &'static [&'static str] = &["publisher_identity", "keys"];
+    pub const WIRE_FIELDS: &'static [&'static str] = &["publisher_identity", "keys", "current_key"];
 
     pub fn to_json_value(&self) -> JsonValue {
         let mut map = BTreeMap::new();
         map.insert("publisher_identity".to_string(), JsonValue::String(self.publisher_identity.clone()));
-        map.insert("keys".to_string(), JsonValue::Array(self.keys.iter().map(|item| item.to_json_value()).collect()));
+        if let Some(val) = &self.keys {
+            map.insert("keys".to_string(), JsonValue::Array(val.iter().map(|item| item.to_json_value()).collect()));
+        }
+        if let Some(val) = &self.current_key {
+            map.insert("current_key".to_string(), val.to_json_value());
+        }
         JsonValue::Object(map)
     }
 
@@ -1698,7 +1742,14 @@ impl RTCMediaKeySender {
         let obj = expect_object(value, "RTCMediaKeySender")?;
         Ok(Self {
             publisher_identity: decode_string_value(require_field(obj, "publisher_identity", "RTCMediaKeySender")?, "publisher_identity")?,
-            keys: decode_array_value(require_field(obj, "keys", "RTCMediaKeySender")?, "keys", |item| Ok(RTCMediaKeyEntry::from_json_value(item)?))?,
+            keys: match optional_field(obj, "keys") {
+                Some(raw) => Some(decode_array_value(raw, "keys", |item| Ok(RTCMediaKeyEntry::from_json_value(item)?))?),
+                None => None,
+            },
+            current_key: match optional_field(obj, "current_key") {
+                Some(raw) => Some(RTCMediaKeyGeneration::from_json_value(raw)?),
+                None => None,
+            },
         })
     }
 
@@ -1715,28 +1766,46 @@ impl RTCMediaKeySender {
 /// Source schema: RTCMediaKeyReceiver
 #[derive(Debug, Clone, PartialEq)]
 pub struct RTCMediaKeyReceiver {
-    pub publication_id: String,
+    pub publication_id: Option<String>,
     pub publisher_identity: String,
-    pub keys: Vec<RTCMediaKeyEntry>,
+    pub keys: Option<Vec<RTCMediaKeyEntry>>,
+    pub current_key: Option<RTCMediaKeyGeneration>,
 }
 
 impl RTCMediaKeyReceiver {
-    pub const WIRE_FIELDS: &'static [&'static str] = &["publication_id", "publisher_identity", "keys"];
+    pub const WIRE_FIELDS: &'static [&'static str] = &["publication_id", "publisher_identity", "keys", "current_key"];
 
     pub fn to_json_value(&self) -> JsonValue {
         let mut map = BTreeMap::new();
-        map.insert("publication_id".to_string(), JsonValue::String(self.publication_id.clone()));
+        if let Some(val) = &self.publication_id {
+            map.insert("publication_id".to_string(), JsonValue::String(val.clone()));
+        }
         map.insert("publisher_identity".to_string(), JsonValue::String(self.publisher_identity.clone()));
-        map.insert("keys".to_string(), JsonValue::Array(self.keys.iter().map(|item| item.to_json_value()).collect()));
+        if let Some(val) = &self.keys {
+            map.insert("keys".to_string(), JsonValue::Array(val.iter().map(|item| item.to_json_value()).collect()));
+        }
+        if let Some(val) = &self.current_key {
+            map.insert("current_key".to_string(), val.to_json_value());
+        }
         JsonValue::Object(map)
     }
 
     pub fn from_json_value(value: &JsonValue) -> Result<Self, JsonError> {
         let obj = expect_object(value, "RTCMediaKeyReceiver")?;
         Ok(Self {
-            publication_id: decode_string_value(require_field(obj, "publication_id", "RTCMediaKeyReceiver")?, "publication_id")?,
+            publication_id: match optional_field(obj, "publication_id") {
+                Some(raw) => Some(decode_string_value(raw, "publication_id")?),
+                None => None,
+            },
             publisher_identity: decode_string_value(require_field(obj, "publisher_identity", "RTCMediaKeyReceiver")?, "publisher_identity")?,
-            keys: decode_array_value(require_field(obj, "keys", "RTCMediaKeyReceiver")?, "keys", |item| Ok(RTCMediaKeyEntry::from_json_value(item)?))?,
+            keys: match optional_field(obj, "keys") {
+                Some(raw) => Some(decode_array_value(raw, "keys", |item| Ok(RTCMediaKeyEntry::from_json_value(item)?))?),
+                None => None,
+            },
+            current_key: match optional_field(obj, "current_key") {
+                Some(raw) => Some(RTCMediaKeyGeneration::from_json_value(raw)?),
+                None => None,
+            },
         })
     }
 
@@ -1756,24 +1825,30 @@ pub struct RTCMediaKeysResource {
     pub connection_id: String,
     pub connection_generation: i64,
     pub media_encryption: String,
+    pub key_model: Option<String>,
     pub root_version: String,
     pub issued_at: String,
-    pub expires_at: String,
+    pub expires_at: Option<String>,
     pub sender: Option<RTCMediaKeySender>,
     pub receivers: Vec<RTCMediaKeyReceiver>,
 }
 
 impl RTCMediaKeysResource {
-    pub const WIRE_FIELDS: &'static [&'static str] = &["connection_id", "connection_generation", "media_encryption", "root_version", "issued_at", "expires_at", "sender", "receivers"];
+    pub const WIRE_FIELDS: &'static [&'static str] = &["connection_id", "connection_generation", "media_encryption", "key_model", "root_version", "issued_at", "expires_at", "sender", "receivers"];
 
     pub fn to_json_value(&self) -> JsonValue {
         let mut map = BTreeMap::new();
         map.insert("connection_id".to_string(), JsonValue::String(self.connection_id.clone()));
         map.insert("connection_generation".to_string(), JsonValue::Int(self.connection_generation));
         map.insert("media_encryption".to_string(), JsonValue::String(self.media_encryption.clone()));
+        if let Some(val) = &self.key_model {
+            map.insert("key_model".to_string(), JsonValue::String(val.clone()));
+        }
         map.insert("root_version".to_string(), JsonValue::String(self.root_version.clone()));
         map.insert("issued_at".to_string(), JsonValue::String(self.issued_at.clone()));
-        map.insert("expires_at".to_string(), JsonValue::String(self.expires_at.clone()));
+        if let Some(val) = &self.expires_at {
+            map.insert("expires_at".to_string(), JsonValue::String(val.clone()));
+        }
         if let Some(val) = &self.sender {
             map.insert("sender".to_string(), val.to_json_value());
         }
@@ -1787,9 +1862,16 @@ impl RTCMediaKeysResource {
             connection_id: decode_string_value(require_field(obj, "connection_id", "RTCMediaKeysResource")?, "connection_id")?,
             connection_generation: decode_i64_value(require_field(obj, "connection_generation", "RTCMediaKeysResource")?, "connection_generation")?,
             media_encryption: decode_string_value(require_field(obj, "media_encryption", "RTCMediaKeysResource")?, "media_encryption")?,
+            key_model: match optional_field(obj, "key_model") {
+                Some(raw) => Some(decode_string_value(raw, "key_model")?),
+                None => None,
+            },
             root_version: decode_string_value(require_field(obj, "root_version", "RTCMediaKeysResource")?, "root_version")?,
             issued_at: decode_string_value(require_field(obj, "issued_at", "RTCMediaKeysResource")?, "issued_at")?,
-            expires_at: decode_string_value(require_field(obj, "expires_at", "RTCMediaKeysResource")?, "expires_at")?,
+            expires_at: match optional_field(obj, "expires_at") {
+                Some(raw) => Some(decode_string_value(raw, "expires_at")?),
+                None => None,
+            },
             sender: match optional_field(obj, "sender") {
                 Some(raw) => Some(RTCMediaKeySender::from_json_value(raw)?),
                 None => None,

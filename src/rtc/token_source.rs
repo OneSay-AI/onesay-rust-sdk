@@ -39,8 +39,9 @@ pub const MAX_ROOM_PREPARATION_ATTEMPTS: usize = 20;
 /// Maximum clamped delay in milliseconds between HTTP 202 room-preparation polls.
 pub const MAX_ROOM_PREPARATION_RETRY_DELAY_MS: u64 = 5_000;
 
-/// Default agent profile used for Mode C device-initiated Agent Calls.
-pub const DEFAULT_DEVICE_AGENT_PROFILE: &str = "voice.realtime.v1";
+/// Default agent profile used for Mode C device-initiated Agent Calls: `call`, the Environment's realtime Agent, the one
+/// profile OneSay offers. The service refuses any other profile with `resource_not_found`.
+pub const DEFAULT_DEVICE_AGENT_PROFILE: &str = "call";
 
 const GUEST_SECRET_LENGTH: usize = 43;
 const MAX_SERVER_URL_LEN: usize = 2048;
