@@ -17,15 +17,18 @@ use crate::control::errors::{
     validate_server_credential, OneSayError,
 };
 use crate::control::generated::generated_models::{
-    AgentCallJoinRequest, AgentCallJoinResource, AgentCallJoinResponse, DeviceAgentCallListResponse,
-    DeviceAgentCallResource, DeviceAgentCallResponse, DeviceAgentCallStartRequest,
-    DeviceAgentCallState, DevicePairingClaimResource, DevicePairingConfirmRequest,
-    DevicePairingConfirmResponse, DevicePairingLookupResource, DevicePairingLookupResponse,
-    JsonValue, MyDeviceListResponse, MyDeviceSummary, RTCConnectionAdmissionResource,
-    RTCConnectionCreateRequest, RTCConnectionCreateResponse, RTCConnectionResource,
-    RTCConnectionResponse, RTCMediaKeysResource, RTCMediaKeysResponse,
-    RTCRoomPreparationAcceptedResource, RTCRoomPreparationAcceptedResponse, VisitorConsentRequest,
-    VisitorConsentResponse, VisitorConsentWithdrawRequest, VisitorContentConsentResource,
+    AgentCallJoinRequest, AgentCallJoinResource, AgentCallJoinResponse, DeviceAccessTokenResource,
+    DeviceAccessTokenResponse, DeviceAgentCallListResponse, DeviceAgentCallResource,
+    DeviceAgentCallResponse, DeviceAgentCallStartRequest, DeviceAgentCallState,
+    DevicePairingClaimResource, DevicePairingConfirmRequest, DevicePairingConfirmResponse,
+    DevicePairingLookupResource, DevicePairingLookupResponse, DevicePairingPollRequest,
+    DevicePairingPollResource, DevicePairingPollResponse, DevicePairingSessionResource,
+    DevicePairingStartRequest, DevicePairingStartResponse, JsonValue, MyDeviceListResponse,
+    MyDeviceSummary, RTCConnectionAdmissionResource, RTCConnectionCreateRequest,
+    RTCConnectionCreateResponse, RTCConnectionResource, RTCConnectionResponse,
+    RTCMediaKeysResource, RTCMediaKeysResponse, RTCRoomPreparationAcceptedResource,
+    RTCRoomPreparationAcceptedResponse, VisitorConsentRequest, VisitorConsentResponse,
+    VisitorConsentWithdrawRequest, VisitorContentConsentResource,
 };
 use crate::control::generated::generated_spec::{
     lookup_contract_protocol, lookup_contract_protocol_by_digest, OneSayAuthMode, OneSayEnvironment,
@@ -927,6 +930,94 @@ impl BaseClient {
         })
     }
 
+    fn create_device_pairing(
+        &self,
+        request: &DevicePairingStartRequest,
+        options: Option<&CallOptions>,
+    ) -> Result<TypedResponse<DevicePairingSessionResource>, OneSayError> {
+        let opts = options.cloned().unwrap_or_default();
+        let body = request.to_json_value();
+        let raw = self.execute_raw(
+            OneSayOperationId::CreateDevicePairingSession,
+            Some(&body),
+            &opts,
+        )?;
+        let text = decode_utf8(&raw)?;
+        let env = DevicePairingStartResponse::from_json_str(text).map_err(|e| {
+            OneSayError::response_invalid(
+                format!("failed decoding pairing start response: {e}"),
+                Some(raw.status),
+                raw.request_id.as_deref(),
+            )
+        })?;
+        Ok(TypedResponse {
+            data: env.data,
+            status: raw.status,
+            request_id: raw.request_id,
+            headers: raw.headers,
+        })
+    }
+
+    fn poll_device_pairing(
+        &self,
+        request: &DevicePairingPollRequest,
+        options: Option<&CallOptions>,
+    ) -> Result<TypedResponse<DevicePairingPollResource>, OneSayError> {
+        if request.device_code.trim().is_empty() {
+            return Err(OneSayError::invalid_input(
+                "device_code must not be empty",
+            ));
+        }
+        let opts = options.cloned().unwrap_or_default();
+        let body = request.to_json_value();
+        let raw = self.execute_raw(
+            OneSayOperationId::PollDevicePairingSession,
+            Some(&body),
+            &opts,
+        )?;
+        let text = decode_utf8(&raw)?;
+        let env = DevicePairingPollResponse::from_json_str(text).map_err(|e| {
+            OneSayError::response_invalid(
+                format!("failed decoding pairing poll response: {e}"),
+                Some(raw.status),
+                raw.request_id.as_deref(),
+            )
+        })?;
+        Ok(TypedResponse {
+            data: env.data,
+            status: raw.status,
+            request_id: raw.request_id,
+            headers: raw.headers,
+        })
+    }
+
+    fn exchange_device_access_token(
+        &self,
+        options: Option<&CallOptions>,
+    ) -> Result<TypedResponse<DeviceAccessTokenResource>, OneSayError> {
+        let opts = options.cloned().unwrap_or_default();
+        let body = JsonValue::Object(BTreeMap::new());
+        let raw = self.execute_raw(
+            OneSayOperationId::ExchangeDeviceAccessToken,
+            Some(&body),
+            &opts,
+        )?;
+        let text = decode_utf8(&raw)?;
+        let env = DeviceAccessTokenResponse::from_json_str(text).map_err(|e| {
+            OneSayError::response_invalid(
+                format!("failed decoding device access token response: {e}"),
+                Some(raw.status),
+                raw.request_id.as_deref(),
+            )
+        })?;
+        Ok(TypedResponse {
+            data: env.data,
+            status: raw.status,
+            request_id: raw.request_id,
+            headers: raw.headers,
+        })
+    }
+
     fn lookup_device_pairing(
         &self,
         user_code: &str,
@@ -1140,6 +1231,29 @@ impl OneSayControlClient {
         self.base.revoke_rtc_connection(connection_id, options)
     }
 
+    pub fn create_device_pairing(
+        &self,
+        request: &DevicePairingStartRequest,
+        options: Option<&CallOptions>,
+    ) -> Result<TypedResponse<DevicePairingSessionResource>, OneSayError> {
+        self.base.create_device_pairing(request, options)
+    }
+
+    pub fn poll_device_pairing(
+        &self,
+        request: &DevicePairingPollRequest,
+        options: Option<&CallOptions>,
+    ) -> Result<TypedResponse<DevicePairingPollResource>, OneSayError> {
+        self.base.poll_device_pairing(request, options)
+    }
+
+    pub fn exchange_device_access_token(
+        &self,
+        options: Option<&CallOptions>,
+    ) -> Result<TypedResponse<DeviceAccessTokenResource>, OneSayError> {
+        self.base.exchange_device_access_token(options)
+    }
+
     pub fn lookup_device_pairing(
         &self,
         user_code: &str,
@@ -1298,6 +1412,29 @@ impl OneSayServerClient {
         options: Option<&CallOptions>,
     ) -> Result<TypedResponse<RTCConnectionResource>, OneSayError> {
         self.base.revoke_rtc_connection(connection_id, options)
+    }
+
+    pub fn create_device_pairing(
+        &self,
+        request: &DevicePairingStartRequest,
+        options: Option<&CallOptions>,
+    ) -> Result<TypedResponse<DevicePairingSessionResource>, OneSayError> {
+        self.base.create_device_pairing(request, options)
+    }
+
+    pub fn poll_device_pairing(
+        &self,
+        request: &DevicePairingPollRequest,
+        options: Option<&CallOptions>,
+    ) -> Result<TypedResponse<DevicePairingPollResource>, OneSayError> {
+        self.base.poll_device_pairing(request, options)
+    }
+
+    pub fn exchange_device_access_token(
+        &self,
+        options: Option<&CallOptions>,
+    ) -> Result<TypedResponse<DeviceAccessTokenResource>, OneSayError> {
+        self.base.exchange_device_access_token(options)
     }
 
     pub fn lookup_device_pairing(

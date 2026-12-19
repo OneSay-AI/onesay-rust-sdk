@@ -9,8 +9,9 @@ use onesay_sdk::control::errors::parse_retry_after_ms;
 use onesay_sdk::control::transport::{HttpRequest, HttpTransport, StdHttpTransport};
 use onesay_sdk::crypto::{
     base64_decode_std, base64_decode_url, base64_encode_std, base64_encode_url_nopad,
-    constant_time_eq, hex_encode_lower, hkdf_sha256, hmac_sha256, parse_http_date_unix_secs,
-    parse_rfc3339_utc, sha256_hex, zeroize_vec, UnixTimestamp,
+    constant_time_eq, hex_encode_lower, hkdf_sha256, hmac_sha256, hmac_sha256_parts,
+    parse_http_date_unix_secs, parse_rfc3339_utc, random_uuid_v4_bytes, sha256, sha256_hex,
+    zeroize_slice, zeroize_vec, Sha256, UnixTimestamp,
 };
 
 fn hex_to_bytes(hex: &str) -> Vec<u8> {
@@ -39,6 +40,16 @@ fn sha256_matches_nist_fips_180_4_vectors() {
     assert_eq!(
         sha256_hex(&million_a),
         "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+    );
+
+    // Streaming Sha256 chunks match one-shot sha256 byte-for-byte.
+    let mut streaming = Sha256::new();
+    streaming.update(b"abcdbcdecdef");
+    streaming.update(b"defgefghfghighij");
+    streaming.update(b"hijkijkljklmklmnlmnomnopnopq");
+    assert_eq!(
+        streaming.finalize(),
+        sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
     );
 }
 
@@ -91,6 +102,12 @@ fn hmac_sha256_matches_rfc_4231_vectors() {
         )),
         "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2"
     );
+
+    // Multi-part HMAC matches concatenated single-part HMAC.
+    assert_eq!(
+        hmac_sha256_parts(b"Jefe", &[b"what do ya ", b"want ", b"for nothing?"]),
+        hmac_sha256(b"Jefe", b"what do ya want for nothing?")
+    );
 }
 
 #[test]
@@ -136,6 +153,13 @@ fn hkdf_sha256_matches_rfc_5869_vectors() {
         "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
     );
 
+    // Non-multiple-of-32-byte derivation (e.g. 16-byte AES-128 E2EE frame key) must not over-allocate
+    // or retain discarded trailing HKDF block bytes in Vec spare capacity.
+    let okm16 = hkdf_sha256(&ikm1, &salt1, &info1, 16).expect("16-byte okm");
+    assert_eq!(okm16.len(), 16);
+    assert_eq!(okm16.capacity(), 16);
+    assert_eq!(&okm16[..], &okm1[..16]);
+
     assert!(hkdf_sha256(&[], &[], &[], 32).is_err());
     assert!(hkdf_sha256(&ikm1, &[], &[], 0).is_err());
     assert!(hkdf_sha256(&ikm1, &[], &[], 255 * 32 + 1).is_err());
@@ -143,36 +167,99 @@ fn hkdf_sha256_matches_rfc_5869_vectors() {
 
 #[test]
 fn constant_time_base64_and_timestamp_utilities() {
+    assert!(constant_time_eq(b"", b""));
     assert!(constant_time_eq(b"onesay-secret", b"onesay-secret"));
+    assert!(!constant_time_eq(b"onesay-secret", b"xnesay-secret"));
     assert!(!constant_time_eq(b"onesay-secret", b"onesay-secrex"));
     assert!(!constant_time_eq(b"short", b"longer"));
+
+    let mut raw_slice = *b"sensitive-key-32-bytes-material!";
+    zeroize_slice(&mut raw_slice);
+    assert_eq!(raw_slice, [0u8; 32]);
 
     let mut scratch = b"sensitive-buffer".to_vec();
     zeroize_vec(&mut scratch);
     assert!(scratch.is_empty());
 
-    for sample in [&b""[..], b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar", &[0, 255, 128, 63]] {
+    // OS CSPRNG UUIDv4 bytes carry RFC 4122 version 4 and variant bits and do not repeat.
+    let u1 = random_uuid_v4_bytes();
+    let u2 = random_uuid_v4_bytes();
+    assert_eq!(u1[6] & 0xf0, 0x40);
+    assert_eq!(u1[8] & 0xc0, 0x80);
+    assert_eq!(u2[6] & 0xf0, 0x40);
+    assert_eq!(u2[8] & 0xc0, 0x80);
+    assert_ne!(u1, u2);
+
+    for sample in [
+        &b""[..],
+        b"f",
+        b"fo",
+        b"foo",
+        b"foob",
+        b"fooba",
+        b"foobar",
+        &[0, 255, 128, 63],
+    ] {
         let enc_std = base64_encode_std(sample);
         assert_eq!(base64_decode_std(&enc_std).expect("std decode"), sample);
+        assert_eq!(
+            base64_decode_std(enc_std.trim_end_matches('=')).expect("std unpadded decode"),
+            sample
+        );
         let enc_url = base64_encode_url_nopad(sample);
         assert_eq!(base64_decode_url(&enc_url).expect("url decode"), sample);
     }
-    assert!(base64_decode_std("not!valid!base64").is_err());
-    assert!(base64_decode_std("abc=def=").is_err());
-    assert!(base64_decode_std("AB==").is_err()); // non-canonical trailing bits
+    // Strict RFC 4648 canonical Base64 rejection matrix.
+    for bad_std in [
+        "not!valid!base64",
+        "abc=def=",
+        "AB==",        // non-canonical trailing bits
+        "ab=",         // malformed padding length
+        "a",           // invalid length mod 4 == 1
+        "YW Jj",       // embedded whitespace
+        "YWJj\n",      // trailing newline
+        "_-==",        // URL-safe alphabet rejected by standard decoder
+    ] {
+        assert!(
+            base64_decode_std(bad_std).is_err(),
+            "expected std base64 rejection for {bad_std:?}"
+        );
+    }
+    assert!(base64_decode_url("+/==").is_err());
+    assert!(base64_decode_url("AB==").is_err());
+    assert!(base64_decode_url("ab=").is_err());
 
-    // RFC 3339 parser handles leap day, fractional seconds, and numeric offsets.
+    // RFC 3339 parser handles leap day, fractional seconds (>9 digits), space/'t' separators, and offsets.
     let ts_utc = parse_rfc3339_utc("2024-02-29T12:34:56.5Z").expect("leap day");
     assert_eq!(ts_utc.nanos, 500_000_000);
     let ts_off = parse_rfc3339_utc("2024-02-29T20:34:56.500000000+08:00").expect("offset");
     assert_eq!(ts_utc, ts_off);
-    assert!(parse_rfc3339_utc("2023-02-29T00:00:00Z").is_err());
-    assert!(parse_rfc3339_utc("not-a-timestamp").is_err());
+    let ts_space = parse_rfc3339_utc("2024-02-29 12:34:56.500000000999z").expect("space + >9 frac");
+    assert_eq!(ts_utc, ts_space);
+    for bad_ts in [
+        "2023-02-29T00:00:00Z",
+        "not-a-timestamp",
+        "2024-02-29X12:34:56Z",
+        "2024-02-29T12:34:60Z",
+        "2024-02-29T12:34:56.Z",
+        "2024-02-29T12:34:56",
+        "2024-02-29T12:34:56+24:00",
+        "2024-02-29T12:34:56Zextra",
+    ] {
+        assert!(
+            parse_rfc3339_utc(bad_ts).is_err(),
+            "expected RFC 3339 rejection for {bad_ts:?}"
+        );
+    }
 
     // Retry-After parsing (delta-seconds and IMF-fixdate).
     assert_eq!(parse_retry_after_ms("1.5", 1_700_000_000), Some(1500));
     assert_eq!(parse_retry_after_ms("999999", 1_700_000_000), Some(86_400_000));
     // Wed, 21 Oct 2015 07:28:00 GMT == 1445412480
+    assert_eq!(
+        parse_http_date_unix_secs("Wed, 21 Oct 2015 07:28:00 GMT"),
+        Some(1_445_412_480)
+    );
     assert_eq!(
         parse_retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT", 1_445_412_470),
         Some(10_000)
@@ -181,6 +268,19 @@ fn constant_time_base64_and_timestamp_utilities() {
         parse_retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT", 1_445_412_500),
         Some(0)
     );
+    for bad_extra_http_date in [
+        "Wed, 21 Oct 2015 07:28:00 +0000",
+        "Wed, 21 Oct 2015 07:28:00 (UTC) GMT",
+        "Wed 21 Oct 2015 07:28:00 GMT",
+        "Wed, 31 Feb 2015 07:28:00 GMT",
+        "Wed, 21 Oct 2015 07:28:60 GMT",
+    ] {
+        assert_eq!(
+            parse_http_date_unix_secs(bad_extra_http_date),
+            None,
+            "expected HTTP-date rejection for {bad_extra_http_date:?}"
+        );
+    }
 }
 
 fn spawn_one_shot_http_server(raw_response: Vec<u8>) -> (String, thread::JoinHandle<String>) {
@@ -384,12 +484,15 @@ fn std_http_transport_handles_content_length_chunked_204_redirects_limits_and_sc
         let _ = v6_server.join();
     }
 
-    // 7. Scheme & non-loopback HTTP guards & HTTPS TLS transport requirement.
+    // 7. Scheme, embedded credentials, header control chars, & non-loopback HTTP guards.
     for bad_url in [
         "file:///etc/passwd",
         "ftp://127.0.0.1/file",
         "ws://127.0.0.1/socket",
         "http://api.onesay.com/v1/test",
+        "http://user:pass@127.0.0.1:8080/v1/test",
+        "https://user:pass@regional.example.invalid/v1/test",
+        "http://127.0.0.1:8080/v1/test#frag",
     ] {
         let err = transport
             .send(&HttpRequest {
@@ -400,21 +503,126 @@ fn std_http_transport_handles_content_length_chunked_204_redirects_limits_and_sc
                 timeout: Duration::from_secs(5),
                 max_response_bytes: 1024,
             })
-            .expect_err("forbidden scheme/non-loopback HTTP must fail");
+            .expect_err("forbidden scheme/userinfo/fragment/non-loopback HTTP must fail");
         assert_eq!(err.error_type, "sdk.invalid_input");
     }
 
-    let tls_err = transport
+    for (h_name, h_val) in [
+        ("X-Bad\r\nHeader", "ok"),
+        ("X-Test", "bad\r\nInjected: 1"),
+        ("X-Test", "nul\0byte"),
+    ] {
+        let err = transport
+            .send(&HttpRequest {
+                method: "GET".to_string(),
+                url: "http://127.0.0.1:1/v1/test".to_string(),
+                headers: vec![(h_name.to_string(), h_val.to_string())],
+                body: None,
+                timeout: Duration::from_secs(5),
+                max_response_bytes: 1024,
+            })
+            .expect_err("invalid header name/value must fail before dialing");
+        assert_eq!(err.error_type, "sdk.invalid_input");
+    }
+
+    // 7b. Exact max_response_bytes boundary succeeds; max_response_bytes + 1 fails closed.
+    let (url_exact, h_exact) = spawn_one_shot_http_server(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n12345678".to_vec(),
+    );
+    let resp_exact = transport
         .send(&HttpRequest {
             method: "GET".to_string(),
-            url: "https://api.onesay.com/v1/test".to_string(),
+            url: format!("{url_exact}/exact"),
             headers: vec![],
             body: None,
             timeout: Duration::from_secs(5),
-            max_response_bytes: 1024,
+            max_response_bytes: 8,
         })
-        .expect_err("https on loopback-only transport must require TLS transport");
-    assert_eq!(tls_err.error_type, "sdk.tls_transport_required");
+        .expect("exact max_response_bytes must succeed");
+    assert_eq!(resp_exact.body, b"12345678");
+    let _ = h_exact.join();
+
+    // 8. HTTPS TLS behavior:
+    //    - With default `rustls` enabled, StdHttpTransport initiates a real TLS handshake
+    //      (verified locally via ClientHello record bytes `[0x16, 0x03, ...]` and SNI, never
+    //      dialing the public internet in tests) and fails closed if a peer answers with plaintext HTTP.
+    //    - With `--no-default-features` (TLS disabled), HTTPS fails closed with
+    //      `sdk.tls_transport_required` before opening any socket.
+    #[cfg(feature = "rustls")]
+    {
+        let tls_listener = TcpListener::bind("127.0.0.1:0").expect("tls probe bind");
+        let tls_port = tls_listener.local_addr().expect("tls probe addr").port();
+        let tls_server = thread::spawn(move || {
+            let (mut stream, _) = tls_listener.accept().expect("accept tls probe");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0u8; 512];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            // Simulate a broken/downgraded plaintext HTTP peer on an HTTPS socket.
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}");
+            buf[..n].to_vec()
+        });
+        let tls_err = transport
+            .send(&HttpRequest {
+                method: "GET".to_string(),
+                url: format!("https://127.0.0.1:{tls_port}/v1/tls-probe"),
+                headers: vec![],
+                body: None,
+                timeout: Duration::from_secs(5),
+                max_response_bytes: 1024,
+            })
+            .expect_err("plaintext HTTP peer on https:// must fail TLS verification");
+        assert_eq!(tls_err.error_type, "sdk.network");
+        assert!(!tls_err.retryable, "TLS handshake failure must not be retryable");
+        let client_hello = tls_server.join().expect("tls probe join");
+        assert!(
+            client_hello.len() >= 6 && client_hello[0] == 0x16 && client_hello[1] == 0x03 && client_hello[5] == 0x01,
+            "expected TLS ClientHello handshake record (0x16 0x03 .. 0x01), got {} bytes: {:?}",
+            client_hello.len(),
+            &client_hello[..client_hello.len().min(8)]
+        );
+
+        let sni_listener = TcpListener::bind("127.0.0.1:0").expect("sni probe bind");
+        let sni_port = sni_listener.local_addr().expect("sni probe addr").port();
+        let sni_server = thread::spawn(move || {
+            let (mut stream, _) = sni_listener.accept().expect("accept sni probe");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0u8; 1024];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            drop(stream);
+            buf[..n].to_vec()
+        });
+        let sni_err = transport
+            .send(&HttpRequest {
+                method: "GET".to_string(),
+                url: format!("https://localhost:{sni_port}/v1/sni-probe"),
+                headers: vec![],
+                body: None,
+                timeout: Duration::from_secs(5),
+                max_response_bytes: 1024,
+            })
+            .expect_err("closed TLS peer must fail");
+        assert_eq!(sni_err.error_type, "sdk.network");
+        let sni_hello = sni_server.join().expect("sni probe join");
+        assert!(
+            sni_hello.windows(b"localhost".len()).any(|w| w == b"localhost"),
+            "expected SNI hostname 'localhost' in TLS ClientHello"
+        );
+    }
+
+    #[cfg(not(feature = "rustls"))]
+    {
+        let tls_err = transport
+            .send(&HttpRequest {
+                method: "GET".to_string(),
+                url: "https://api.onesay.com/v1/test".to_string(),
+                headers: vec![],
+                body: None,
+                timeout: Duration::from_secs(5),
+                max_response_bytes: 1024,
+            })
+            .expect_err("https without rustls feature must require TLS transport");
+        assert_eq!(tls_err.error_type, "sdk.tls_transport_required");
+    }
 }
 
 #[test]
@@ -512,47 +720,83 @@ fn overflow_safe_timestamps_signed_date_rejection_chunked_trailer_limits_and_emp
         let _ = h.join();
     }
 
-    // 4. Chunked transfer enforces trailer header count and byte limits.
-    let mut too_many_trailers =
-        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n".to_vec();
+    // 4. Response header count/size limits, malformed chunked framing, and O(1) trailer discard.
+    let mut too_many_headers = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n".to_vec();
     for idx in 0..260 {
-        too_many_trailers.extend_from_slice(format!("X-T-{idx}: v\r\n").as_bytes());
+        too_many_headers.extend_from_slice(format!("X-H-{idx}: v\r\n").as_bytes());
     }
-    too_many_trailers.extend_from_slice(b"\r\n");
-    let (url_tr_cnt, h_tr_cnt) = spawn_one_shot_http_server(too_many_trailers);
-    let err_cnt = transport
+    too_many_headers.extend_from_slice(b"\r\nok");
+    let (url_hdr_cnt, h_hdr_cnt) = spawn_one_shot_http_server(too_many_headers);
+    let err_hdr_cnt = transport
         .send(&HttpRequest {
             method: "GET".to_string(),
-            url: format!("{url_tr_cnt}/trailers-count"),
+            url: format!("{url_hdr_cnt}/headers-count"),
             headers: vec![],
             body: None,
             timeout: Duration::from_secs(5),
             max_response_bytes: 1024,
         })
-        .expect_err("excessive chunked trailer count must fail");
-    assert_eq!(err_cnt.error_type, "sdk.response_invalid");
-    let _ = h_tr_cnt.join();
+        .expect_err("excessive response header count must fail");
+    assert_eq!(err_hdr_cnt.error_type, "sdk.response_invalid");
+    let _ = h_hdr_cnt.join();
 
-    let mut huge_trailers =
-        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n".to_vec();
+    let mut huge_headers = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n".to_vec();
     let big_val = "A".repeat(4096);
     for idx in 0..20 {
-        huge_trailers.extend_from_slice(format!("X-Big-{idx}: {big_val}\r\n").as_bytes());
+        huge_headers.extend_from_slice(format!("X-Big-{idx}: {big_val}\r\n").as_bytes());
     }
-    huge_trailers.extend_from_slice(b"\r\n");
-    let (url_tr_bytes, h_tr_bytes) = spawn_one_shot_http_server(huge_trailers);
-    let err_bytes = transport
+    huge_headers.extend_from_slice(b"\r\nok");
+    let (url_hdr_bytes, h_hdr_bytes) = spawn_one_shot_http_server(huge_headers);
+    let err_hdr_bytes = transport
         .send(&HttpRequest {
             method: "GET".to_string(),
-            url: format!("{url_tr_bytes}/trailers-bytes"),
+            url: format!("{url_hdr_bytes}/headers-bytes"),
             headers: vec![],
             body: None,
             timeout: Duration::from_secs(5),
             max_response_bytes: 1024,
         })
-        .expect_err("oversized chunked trailers must fail");
-    assert_eq!(err_bytes.error_type, "sdk.response_invalid");
-    let _ = h_tr_bytes.join();
+        .expect_err("oversized response headers must fail");
+    assert_eq!(err_hdr_bytes.error_type, "sdk.response_invalid");
+    let _ = h_hdr_bytes.join();
+
+    let (url_bad_chunk, h_bad_chunk) = spawn_one_shot_http_server(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\nnot-hex\r\n0\r\n\r\n".to_vec(),
+    );
+    let err_bad_chunk = transport
+        .send(&HttpRequest {
+            method: "GET".to_string(),
+            url: format!("{url_bad_chunk}/bad-chunk"),
+            headers: vec![],
+            body: None,
+            timeout: Duration::from_secs(5),
+            max_response_bytes: 1024,
+        })
+        .expect_err("malformed chunked hex size must fail");
+    assert_eq!(err_bad_chunk.error_type, "sdk.response_invalid");
+    let _ = h_bad_chunk.join();
+
+    // ureq-proto streams and discards chunked trailers in O(1) memory without retaining them in headers.
+    let mut streamed_trailers =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n".to_vec();
+    for idx in 0..260 {
+        streamed_trailers.extend_from_slice(format!("X-T-{idx}: v\r\n").as_bytes());
+    }
+    streamed_trailers.extend_from_slice(b"\r\n");
+    let (url_tr_stream, h_tr_stream) = spawn_one_shot_http_server(streamed_trailers);
+    let resp_tr = transport
+        .send(&HttpRequest {
+            method: "GET".to_string(),
+            url: format!("{url_tr_stream}/trailers-discarded"),
+            headers: vec![],
+            body: None,
+            timeout: Duration::from_secs(5),
+            max_response_bytes: 1024,
+        })
+        .expect("chunked trailers discarded in O(1) memory");
+    assert_eq!(resp_tr.body, b"ok");
+    assert_eq!(resp_tr.header("X-T-0"), None);
+    let _ = h_tr_stream.join();
 
     // 5. Bodyless POST and PUT emit Content-Length: 0 automatically; GET does not.
     for method in ["POST", "PUT"] {
@@ -572,7 +816,7 @@ fn overflow_safe_timestamps_signed_date_rejection_chunked_trailer_limits_and_emp
         assert_eq!(resp.status, 200);
         let req_head = h_m.join().expect("join");
         assert!(
-            req_head.contains("Content-Length: 0\r\n"),
+            req_head.to_ascii_lowercase().contains("content-length: 0\r\n"),
             "expected automatic Content-Length: 0 on bodyless {method}, got: {req_head}"
         );
     }
@@ -591,5 +835,5 @@ fn overflow_safe_timestamps_signed_date_rejection_chunked_trailer_limits_and_emp
         })
         .expect("empty GET ok");
     let get_head = h_get.join().expect("join");
-    assert!(!get_head.contains("Content-Length:"));
+    assert!(!get_head.to_ascii_lowercase().contains("content-length:"));
 }

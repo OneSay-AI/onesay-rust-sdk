@@ -2,11 +2,13 @@
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md)
 
-This guide walks through configuring `onesay-sdk` for production HTTPS requests, connecting to unmodified upstream LiveKit rooms (`livekit/rust-sdks`), handling monotonic visitor content consent, opting into E2EE media-key polling, verifying Standard Webhooks, and running RFC 8628 hardware pairing.
+This guide walks through configuring `onesay-sdk` for production HTTPS requests, connecting to unmodified upstream LiveKit rooms (`livekit/rust-sdks`), handling monotonic visitor content consent, installing E2EE media keys, verifying Standard Webhooks, and running RFC 8628 hardware pairing.
 
-## 1. Plugging in a production TLS `HttpTransport`
+## 1. Built-in HTTPS transport (and optional custom `HttpTransport`)
 
-`onesay-sdk` ships with zero external crate dependencies and a pure-`std` bounded HTTP/1.1 loopback transport (`StdHttpTransport`) for local testing. In production applications targeting `https://api.onesay.com` (or any custom HTTPS regional node), implement the two-line `HttpTransport` trait around your preferred TLS client (`reqwest`, `hyper`, or `ureq`) with redirects disabled and bounded reads:
+`onesay-sdk` ships with `StdHttpTransport`, backed by `ureq` (`rustls` + `ring` + `webpki-roots` enabled by default, zero Tokio runtime). It works out of the box against `https://api.onesay.com` (and any custom HTTPS regional node) as well as loopback HTTP (`127.0.0.1`, `localhost`, `[::1]`) for local tests, while enforcing `3xx` redirect refusal, streaming `max_response_bytes` limits, explicit `proxy(None)` isolation, and per-request total timeouts.
+
+If your application requires custom TLS roots, an enterprise proxy, or wants to share an existing `reqwest`/`hyper` client, disable the default `rustls` feature (`onesay-sdk = { ..., default-features = false }`) and inject your own `HttpTransport` via `OneSayClientConfig::with_transport`:
 
 ```rust
 use onesay_sdk::control::transport::{HttpRequest, HttpResponse, HttpTransport};
@@ -52,9 +54,7 @@ use onesay_sdk::{OneSayClientConfig, OneSayEnvironment, OneSayServerClient};
 
 let server_client = Arc::new(OneSayServerClient::with_api_key(
     server_api_key,
-    OneSayClientConfig::new()
-        .with_environment(OneSayEnvironment::production())
-        .with_transport(tls_transport),
+    OneSayClientConfig::new().with_environment(OneSayEnvironment::production()),
 )?);
 
 let auth_cfg = AuthenticatedConfig::new(
@@ -101,9 +101,111 @@ Attach `OneSayConsentStateMachine` and `OneSayConsentObserver` to your `livekit:
 - Leave `RoomEvent::Reconnecting` intact (`observer.on_reconnecting()` is a zero-side-effect no-op).
 - Call `observer.grant_visitor_consent(Some("v1"), None)` or `observer.withdraw_visitor_consent(None)` to mutate guest consent without exposing `rejoin_secret`.
 
-## 6. Opt-in E2EE media-key polling
+## 6. E2EE media keys
 
-For E2EE rooms, implement `MediaKeySink` against upstream `livekit::e2ee::key_provider::KeyProvider` and `FrameCryptor`, configure `LiveKitE2eeKeyProviderProfile::onesay_default()` (`keyring_size = 16`, `ratchet_window_size = 0`, `failure_tolerance = -1`, `shared_key = false`), and start `OneSayE2eeKeyPoller` (15 s default interval). Future epochs are staged before active epochs, temporary key buffers are zeroized immediately after install, and transient HTTP/429 failures retain current keys without dropping the call.
+When the admission reports `capabilities.e2ee`, `OneSayMediaKeyController` installs the connection's media keys into the upstream LiveKit key provider. It reads them once before `Room::connect` and again only when:
+
+- LiveKit delivers a server rotation notice: `RoomEvent::DataReceived` with no sender participant, `DataPacketKind::Reliable`, topic `onesay.e2ee.rotate` and 1 to 512 bytes (`is_server_rotation_notice`). Peer data never triggers a read, and a notice for a generation already installed is ignored.
+- The Room reconnects (`RoomEvent::Reconnected`).
+- It self-heals after an E2EE failure state (`RoomEvent::E2eeStateChanged`) or a `RoomEvent::TrackSubscribed` from a publisher whose key is not installed.
+
+There is no polling and no local clock check. Reads are single flight; a failed background read retries with one-shot backoff (1, 2, 4, 8 and 16 s), then calls `failed` once. It keeps the installed keys and never disconnects the Room. Receivers are installed before the local sender. Because native LiveKit separates `KeyProvider::set_key` from the sender's active key index, the controller then calls `activate_sender_key_index`; the sender's keys count as installed only after that call succeeds, so a refresh after a failed activation installs and activates them again. Call `on_local_track_published` so a track published later uses that index too.
+
+Implement `MediaKeySink` with the upstream key provider and frame cryptors, and build the provider per participant (`LiveKitE2eeKeyProviderProfile::onesay_default()`: key ring 16, ratchet window 0, failure tolerance -1, no shared key, `KeyDerivationAlgorithm::HKDF`). HKDF with upstream's default ratchet salt derives the same frame keys as the JavaScript, Swift, Go and C++ SDKs; it needs `livekit` `>= 0.7.34`. Pass the options as `RoomOptions::e2ee`, which encrypts media only, like the JavaScript SDK: upstream's non-deprecated `encryption` field also encrypts data packets, which not every OneSay participant can read.
+
+```rust
+use std::sync::{Arc, OnceLock};
+use livekit::e2ee::key_provider::{KeyDerivationAlgorithm, KeyProvider, KeyProviderOptions};
+use livekit::e2ee::{E2eeOptions, EncryptionType};
+use livekit::prelude::*;
+use livekit::webrtc::native::frame_cryptor::EncryptionState;
+use onesay_sdk::control::{ControlApi, OneSayError};
+use onesay_sdk::rtc::{MediaKeyControllerConfig, MediaKeySink, OneSayMediaKeyController};
+
+struct LiveKitKeySink {
+    key_provider: KeyProvider,
+    room: OnceLock<Arc<Room>>,
+}
+
+impl MediaKeySink for LiveKitKeySink {
+    fn install_media_key(&self, key: &[u8], identity: &str, key_index: u32) -> Result<(), OneSayError> {
+        let identity = ParticipantIdentity::from(identity.to_string());
+        if self.key_provider.set_key(&identity, key_index as i32, key.to_vec()) {
+            Ok(())
+        } else {
+            Err(OneSayError::invalid_input("LiveKit refused the media key"))
+        }
+    }
+
+    fn activate_sender_key_index(&self, key_index: u32, identity: &str) -> Result<(), OneSayError> {
+        if let Some(room) = self.room.get() {
+            for ((owner, _track), cryptor) in room.e2ee_manager().frame_cryptors() {
+                if owner.as_str() == identity {
+                    cryptor.set_key_index(key_index as i32);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+let creds = token_source.fetch(None)?;
+let admission = token_source.last_admission().expect("admitted");
+let key_provider = KeyProvider::new(KeyProviderOptions {
+    key_ring_size: 16,
+    ratchet_window_size: 0,
+    failure_tolerance: -1,
+    key_derivation_algorithm: KeyDerivationAlgorithm::HKDF,
+    ..Default::default()
+});
+let sink = Arc::new(LiveKitKeySink { key_provider: key_provider.clone(), room: OnceLock::new() });
+let keys = Arc::new(OneSayMediaKeyController::new(MediaKeyControllerConfig::with_control(
+    admission.connection_id,
+    admission.room_id,
+    admission.connection_generation,
+    Arc::clone(&control_client) as Arc<dyn ControlApi>,
+    Arc::clone(&sink) as Arc<dyn MediaKeySink>,
+))?);
+// Blocking Control read before the join; an error fails the join closed.
+tokio::task::spawn_blocking({ let keys = Arc::clone(&keys); move || keys.refresh() }).await??;
+
+let mut options = RoomOptions::default();
+#[allow(deprecated)] // `e2ee` encrypts media only; `encryption` would also encrypt data packets.
+{
+    options.e2ee = Some(E2eeOptions { encryption_type: EncryptionType::Gcm, key_provider });
+}
+let (room, mut events) = Room::connect(creds.server_url(), creds.participant_token(), options).await?;
+let room = Arc::new(room);
+let _ = sink.room.set(Arc::clone(&room));
+room.e2ee_manager().set_enabled(true);
+keys.on_local_track_published()?;
+
+while let Some(event) = events.recv().await {
+    match event {
+        RoomEvent::DataReceived { payload, topic, kind, participant } => keys.on_data_received(
+            &payload,
+            topic.as_deref(),
+            matches!(kind, DataPacketKind::Reliable),
+            participant.is_some(),
+        ),
+        RoomEvent::E2eeStateChanged { participant, state } => {
+            if !matches!(state, EncryptionState::New | EncryptionState::Ok | EncryptionState::KeyRatcheted) {
+                keys.on_encryption_error(Some(participant.identity().as_str()));
+            }
+        }
+        RoomEvent::TrackSubscribed { participant, .. } => keys.on_track_subscribed(participant.identity().as_str()),
+        RoomEvent::LocalTrackPublished { .. } => keys.on_local_track_published()?,
+        RoomEvent::Reconnected => keys.on_reconnected(),
+        RoomEvent::Disconnected { .. } => {
+            keys.dispose();
+            break;
+        }
+        _ => {}
+    }
+}
+```
+
+The event methods never block: background reads run on short-lived one-shot threads (inject `MediaKeyControllerConfig::run_after` to use your own runtime). Key bytes are zeroized after each refresh and never appear in errors.
 
 ## 7. Post-disconnect diagnostics
 

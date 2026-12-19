@@ -157,7 +157,7 @@ impl OneSayError {
         }
     }
 
-    /// Creates a non-retryable error when HTTPS is requested on the zero-dependency loopback transport.
+    /// Creates a non-retryable error when HTTPS is requested without TLS support enabled.
     pub fn tls_transport_required(url: &str) -> Self {
         Self {
             code: Some(OneSayErrorCode::ClientNetworkUnavailable),
@@ -167,7 +167,7 @@ impl OneSayError {
             status: None,
             error_type: "sdk.tls_transport_required".to_string(),
             message: format!(
-                "HTTPS endpoint '{url}' requires an injected TLS HttpTransport (for example backed by reqwest, hyper, or ureq) via with_transport(); the built-in zero-dependency StdHttpTransport serves loopback HTTP only"
+                "HTTPS endpoint '{url}' requires TLS support (enable the default 'rustls' feature on onesay-sdk or inject a TLS HttpTransport via with_transport())"
             ),
             request_id: None,
             retry_after_ms: None,

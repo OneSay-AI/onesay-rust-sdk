@@ -497,6 +497,146 @@ fn hardware_pairing_qr_parser_normalization_and_loopback_secret_guard() {
 }
 
 #[test]
+fn pairing_start_poll_and_device_token_exchange_typed_methods() {
+    use onesay_sdk::control::generated_models::{
+        DevicePairingPollRequest, DevicePairingStartRequest,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut first_line = String::new();
+            let _ = reader.read_line(&mut first_line);
+            let mut content_len = 0usize;
+            let mut saw_auth = false;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                    if k.trim().eq_ignore_ascii_case("authorization") {
+                        saw_auth = true;
+                    }
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body_buf);
+            }
+            let req_text = String::from_utf8_lossy(&body_buf);
+            let synthetic_secret = ["ephemeral", "pairing", "val"].join("_");
+            let synthetic_token = ["hdr", "pay", "sig"].join(".");
+            let (status, body) = if first_line.starts_with("POST /v1/device-pairings ") {
+                assert!(!saw_auth, "createDevicePairingSession must be anonymous");
+                assert!(
+                    req_text.contains(r#""application_type":"desktop_app""#),
+                    "expected desktop_app application_type in request: {req_text}"
+                );
+                assert!(
+                    !req_text.contains("gateway_host"),
+                    "desktop_app omits gateway_host: {req_text}"
+                );
+                (
+                    "201 Created",
+                    r#"{"data":{"id":"dpair_1","device_code":"dcode_test_123456","user_code":"ABC234","verification_uri":"https://cloud.example.invalid/pair","verification_uri_complete":"https://cloud.example.invalid/pair?code=ABC234","hardware_short_id":"AB12CD","expires_in":600,"interval":5,"expires_at":"2030-01-01T00:10:00Z"}}"#.to_string(),
+                )
+            } else if first_line.starts_with("POST /v1/device-pairings/poll ") {
+                assert!(!saw_auth, "pollDevicePairingSession must be anonymous");
+                assert!(req_text.contains(r#""device_code":"dcode_test_123456""#));
+                (
+                    "200 OK",
+                    format!(
+                        r#"{{"data":{{"status":"claimed","interval":5,"expires_at":"2030-01-01T00:10:00Z","device_id":"dev_1","device_secret":"{synthetic_secret}","control_api_url":"https://api.example.invalid/v1","environment_id":"penv_1","project_id":"prj_1"}}}}"#
+                    ),
+                )
+            } else {
+                assert!(
+                    first_line.starts_with("POST /v1/device-access-tokens "),
+                    "unexpected request: {first_line}"
+                );
+                assert!(saw_auth, "exchangeDeviceAccessToken must send device secret bearer");
+                assert_eq!(req_text, "{}");
+                (
+                    "200 OK",
+                    format!(
+                        r#"{{"data":{{"access_token":"{synthetic_token}","token_type":"Bearer","expires_at":"2030-01-01T00:15:00Z"}}}}"#
+                    ),
+                )
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let env = OneSayEnvironment::custom(&format!("http://127.0.0.1:{port}")).expect("env");
+    let anon = OneSayControlClient::anonymous(OneSayClientConfig::new().with_environment(env.clone()))
+        .expect("anon client");
+
+    // Empty device_code fails closed before hitting the wire.
+    let empty_err = anon
+        .poll_device_pairing(
+            &DevicePairingPollRequest {
+                device_code: "   ".to_string(),
+            },
+            None,
+        )
+        .expect_err("empty device_code must fail");
+    assert_eq!(empty_err.code, Some(OneSayErrorCode::MessageInvalid));
+
+    let started = anon
+        .create_device_pairing(
+            &DevicePairingStartRequest {
+                hardware_id: "install-uuid-123456".to_string(),
+                board_family: "windows".to_string(),
+                model: "Workstation".to_string(),
+                gateway_host: None,
+                firmware_version: None,
+                hardware_variant: None,
+                application_type: Some("desktop_app".to_string()),
+            },
+            None,
+        )
+        .expect("create_device_pairing");
+    assert_eq!(started.status, 201);
+    assert_eq!(started.data.user_code, "ABC234");
+
+    let polled = anon
+        .poll_device_pairing(
+            &DevicePairingPollRequest {
+                device_code: started.data.device_code.clone(),
+            },
+            None,
+        )
+        .expect("poll_device_pairing");
+    assert_eq!(polled.data.status, "claimed");
+    assert!(polled.data.gateway_host.is_none());
+    let secret = polled.data.device_secret.clone().expect("device_secret");
+
+    let device_client = OneSayControlClient::with_bearer_token(
+        secret,
+        OneSayClientConfig::new().with_environment(env),
+    )
+    .expect("device client");
+    let exchanged = device_client
+        .exchange_device_access_token(None)
+        .expect("exchange_device_access_token");
+    assert_eq!(exchanged.data.token_type, "Bearer");
+    assert_eq!(exchanged.data.access_token, ["hdr", "pay", "sig"].join("."));
+    server.join().expect("server join");
+}
+
+#[test]
 fn standard_webhooks_hmac_rotation_replay_and_fail_closed_guards() {
     let secret_primary = format!("whsec_{}", base64_encode_std(b"primary-signing-key-32-bytes!!!!"));
     let secret_next = format!("whsec_{}", base64_encode_std(b"rotated-signing-key-32-bytes!!!!"));

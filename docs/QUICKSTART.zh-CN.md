@@ -2,11 +2,13 @@
 
 [English](QUICKSTART.md) | [简体中文](QUICKSTART.zh-CN.md)
 
-本指南介绍如何为`onesay-sdk`接入生产TLS `HttpTransport`、透明连接未修改上游LiveKit房间（`livekit/rust-sdks`）、同步单调访客内容同意、启用可选E2EE密钥轮询、校验Standard Webhooks以及完成RFC 8628硬件配对。
+本指南介绍如何为`onesay-sdk`接入生产TLS `HttpTransport`、透明连接未修改上游LiveKit房间（`livekit/rust-sdks`）、同步单调访客内容同意、安装E2EE媒体密钥、校验Standard Webhooks以及完成RFC 8628硬件配对。
 
-## 1. 接入生产TLS `HttpTransport`
+## 1. 内置HTTPS传输（以及可选自定义`HttpTransport`）
 
-`onesay-sdk`默认零外部crate依赖，内置纯标准库有界HTTP/1.1回环传输（`StdHttpTransport`）用于离线开发和测试。生产环境访问`https://api.onesay.com`或任意地域HTTPS节点时，只需为偏好的TLS客户端（如`reqwest`、`hyper`或`ureq`）实现`HttpTransport` trait，禁用自动重定向并按`max_response_bytes`限长读取：
+`onesay-sdk`内置基于`ureq`的`StdHttpTransport`（默认开启`rustls` + `ring` + `webpki-roots`，零Tokio运行时），开箱即可访问`https://api.onesay.com`（或任意地域HTTPS节点）以及本地测试回环HTTP（`127.0.0.1`、`localhost`、`[::1]`），并强制执行3xx重定向拒止、流式`max_response_bytes`字节上限、显式禁用环境代理劫持（`proxy(None)`）与单请求总超时。
+
+如果应用需要自定义根证书、企业代理，或希望复用既有的`reqwest`/`hyper`客户端，可关闭默认`rustls`特性（`default-features = false`）并通过`OneSayClientConfig::with_transport`注入自定义`HttpTransport`实现：
 
 ```rust
 use onesay_sdk::control::transport::{HttpRequest, HttpResponse, HttpTransport};
@@ -52,9 +54,7 @@ use onesay_sdk::{OneSayClientConfig, OneSayEnvironment, OneSayServerClient};
 
 let server_client = Arc::new(OneSayServerClient::with_api_key(
     server_api_key,
-    OneSayClientConfig::new()
-        .with_environment(OneSayEnvironment::production())
-        .with_transport(tls_transport),
+    OneSayClientConfig::new().with_environment(OneSayEnvironment::production()),
 )?);
 
 let auth_cfg = AuthenticatedConfig::new(
@@ -101,9 +101,111 @@ let ((room, mut events), meta) = connect_with_token_source_async(
 - 收到`RoomEvent::Reconnecting`时保持订阅与状态不变（`observer.on_reconnecting()`零副作用）。
 - 调用`observer.grant_visitor_consent(Some("v1"), None)`或`observer.withdraw_visitor_consent(None)`即可在不暴露`rejoin_secret`的前提下变更访客同意状态。
 
-## 6. 可选E2EE密钥轮询
+## 6. E2EE媒体密钥
 
-对于开启E2EE的房间，基于上游`livekit::e2ee::key_provider::KeyProvider`和`FrameCryptor`实现`MediaKeySink`，按`LiveKitE2eeKeyProviderProfile::onesay_default()`（`keyring_size = 16`、`ratchet_window_size = 0`、`failure_tolerance = -1`、`shared_key = false`）配置密钥环，并启动默认15秒间隔的`OneSayE2eeKeyPoller`。未来纪元会在当前纪元激活前预先装入，临时密钥切片在安装后立即清零，瞬态HTTP/429失败时保留现有密钥不断线。
+准入结果中的`capabilities.e2ee`为真时，由`OneSayMediaKeyController`把本连接的媒体密钥装进上游LiveKit密钥提供器。它在`Room::connect`之前读取一次密钥，之后只在以下情况重新读取：
+
+- LiveKit送来服务端轮换通知：`RoomEvent::DataReceived`不带发送方参与者，类型为`DataPacketKind::Reliable`，主题为`onesay.e2ee.rotate`，长度1到512字节（`is_server_rotation_notice`）。其他参与者发来的数据不会触发读取；通知里的轮次如果已经装过，也会直接忽略。
+- 房间重连成功（`RoomEvent::Reconnected`）。
+- 出现E2EE失败状态（`RoomEvent::E2eeStateChanged`），或`RoomEvent::TrackSubscribed`来自尚未装入密钥的发布者，此时自愈读取。
+
+SDK不轮询，也不拿本机时钟做校验。同一时刻只有一次读取；后台读取失败后按1、2、4、8、16秒做一次性退避重试，仍失败则调用一次`failed`。已装密钥保持不变，房间也不会断开。接收方密钥先装，本地发送方最后装。原生LiveKit把`KeyProvider::set_key`和发送方当前密钥序号分开处理，所以控制器随后会调用`activate_sender_key_index`；发送方密钥要等这次调用成功后才算装好，因此启用失败后，下一次刷新会重新装入并启用。之后发布的本地轨道要用同一序号，请调用`on_local_track_published`。
+
+`MediaKeySink`用上游密钥提供器和帧加密器实现，密钥提供器按参与者分别管理密钥（`LiveKitE2eeKeyProviderProfile::onesay_default()`：密钥环16、棘轮窗口0、容错-1、不用共享密钥、`KeyDerivationAlgorithm::HKDF`）。HKDF配合上游默认的棘轮盐值，派生出的帧密钥与JavaScript、Swift、Go和C++ SDK相同；需要`livekit` `>= 0.7.34`。请把选项传给`RoomOptions::e2ee`，它与JavaScript SDK一样只加密媒体：上游未弃用的`encryption`字段还会加密数据包，并非每个OneSay参与者都能读取。
+
+```rust
+use std::sync::{Arc, OnceLock};
+use livekit::e2ee::key_provider::{KeyDerivationAlgorithm, KeyProvider, KeyProviderOptions};
+use livekit::e2ee::{E2eeOptions, EncryptionType};
+use livekit::prelude::*;
+use livekit::webrtc::native::frame_cryptor::EncryptionState;
+use onesay_sdk::control::{ControlApi, OneSayError};
+use onesay_sdk::rtc::{MediaKeyControllerConfig, MediaKeySink, OneSayMediaKeyController};
+
+struct LiveKitKeySink {
+    key_provider: KeyProvider,
+    room: OnceLock<Arc<Room>>,
+}
+
+impl MediaKeySink for LiveKitKeySink {
+    fn install_media_key(&self, key: &[u8], identity: &str, key_index: u32) -> Result<(), OneSayError> {
+        let identity = ParticipantIdentity::from(identity.to_string());
+        if self.key_provider.set_key(&identity, key_index as i32, key.to_vec()) {
+            Ok(())
+        } else {
+            Err(OneSayError::invalid_input("LiveKit refused the media key"))
+        }
+    }
+
+    fn activate_sender_key_index(&self, key_index: u32, identity: &str) -> Result<(), OneSayError> {
+        if let Some(room) = self.room.get() {
+            for ((owner, _track), cryptor) in room.e2ee_manager().frame_cryptors() {
+                if owner.as_str() == identity {
+                    cryptor.set_key_index(key_index as i32);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+let creds = token_source.fetch(None)?;
+let admission = token_source.last_admission().expect("admitted");
+let key_provider = KeyProvider::new(KeyProviderOptions {
+    key_ring_size: 16,
+    ratchet_window_size: 0,
+    failure_tolerance: -1,
+    key_derivation_algorithm: KeyDerivationAlgorithm::HKDF,
+    ..Default::default()
+});
+let sink = Arc::new(LiveKitKeySink { key_provider: key_provider.clone(), room: OnceLock::new() });
+let keys = Arc::new(OneSayMediaKeyController::new(MediaKeyControllerConfig::with_control(
+    admission.connection_id,
+    admission.room_id,
+    admission.connection_generation,
+    Arc::clone(&control_client) as Arc<dyn ControlApi>,
+    Arc::clone(&sink) as Arc<dyn MediaKeySink>,
+))?);
+// 加入前阻塞读取一次密钥；出错时直接让加入失败。
+tokio::task::spawn_blocking({ let keys = Arc::clone(&keys); move || keys.refresh() }).await??;
+
+let mut options = RoomOptions::default();
+#[allow(deprecated)] // `e2ee`只加密媒体；`encryption`还会加密数据包。
+{
+    options.e2ee = Some(E2eeOptions { encryption_type: EncryptionType::Gcm, key_provider });
+}
+let (room, mut events) = Room::connect(creds.server_url(), creds.participant_token(), options).await?;
+let room = Arc::new(room);
+let _ = sink.room.set(Arc::clone(&room));
+room.e2ee_manager().set_enabled(true);
+keys.on_local_track_published()?;
+
+while let Some(event) = events.recv().await {
+    match event {
+        RoomEvent::DataReceived { payload, topic, kind, participant } => keys.on_data_received(
+            &payload,
+            topic.as_deref(),
+            matches!(kind, DataPacketKind::Reliable),
+            participant.is_some(),
+        ),
+        RoomEvent::E2eeStateChanged { participant, state } => {
+            if !matches!(state, EncryptionState::New | EncryptionState::Ok | EncryptionState::KeyRatcheted) {
+                keys.on_encryption_error(Some(participant.identity().as_str()));
+            }
+        }
+        RoomEvent::TrackSubscribed { participant, .. } => keys.on_track_subscribed(participant.identity().as_str()),
+        RoomEvent::LocalTrackPublished { .. } => keys.on_local_track_published()?,
+        RoomEvent::Reconnected => keys.on_reconnected(),
+        RoomEvent::Disconnected { .. } => {
+            keys.dispose();
+            break;
+        }
+        _ => {}
+    }
+}
+```
+
+各事件方法都不会阻塞：后台读取在一次性的短生命周期线程上执行（如需使用自己的运行时，可注入`MediaKeyControllerConfig::run_after`）。每次刷新结束后密钥字节都会清零，也不会出现在错误信息里。
 
 ## 7. 断线后业务原因诊断
 

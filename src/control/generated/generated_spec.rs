@@ -1,14 +1,14 @@
-// Code generated from OneSay canonical specs (SHA-256: 57138b3a1336bbc4923ae70efc426ac44cb43eb7efde3582257954776ff03efa). DO NOT EDIT.
+// Code generated from OneSay canonical specs (SHA-256: 9c61a10f7e416f55ba531180885985e4fa12a9cb907fe8fcde82a05b6931a778). DO NOT EDIT.
 
 use std::fmt;
 use std::net::Ipv6Addr;
 
-pub const ONESAY_SPEC_SHA256: &str = "57138b3a1336bbc4923ae70efc426ac44cb43eb7efde3582257954776ff03efa";
+pub const ONESAY_SPEC_SHA256: &str = "9c61a10f7e416f55ba531180885985e4fa12a9cb907fe8fcde82a05b6931a778";
 pub const DEFAULT_PRODUCTION_BASE_URL: &str = "https://api.onesay.com";
 pub const CURRENT_CONTRACT_PROTOCOL: u32 = 8;
 pub const SDK_CONTRACT_PROTOCOL: u32 = 5;
 pub const OPERATION_COUNT: usize = 193;
-pub const ERROR_CODE_COUNT: usize = 104;
+pub const ERROR_CODE_COUNT: usize = 112;
 pub const REGISTRY_DIGEST_HEADER: &str = "OneSay-Registry-Digest";
 pub const IDEMPOTENCY_KEY_HEADER: &str = "Idempotency-Key";
 pub const DELEGATION_ID_HEADER: &str = "OneSay-Delegation-Id";
@@ -285,6 +285,7 @@ pub fn sdk_default_contract_protocol() -> &'static ContractProtocolSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(usize)]
 pub enum OneSayErrorCode {
+    AclListFull,
     AgentBusy,
     AgentControlTimeout,
     AgentControlUnsupported,
@@ -315,6 +316,7 @@ pub enum OneSayErrorCode {
     CapabilityRegistryMismatch,
     CapabilityRevisionConflict,
     CapacityBusy,
+    CapacityExceeded,
     CatalogDraftStale,
     ClientAudioCaptureFailed,
     ClientBufferOverflow,
@@ -344,8 +346,12 @@ pub enum OneSayErrorCode {
     GrantMissing,
     HeartbeatTimeout,
     IdempotencyConflict,
+    MemoryBackendUnavailable,
+    MemoryConfigInvalid,
+    MemoryConfigUnsupported,
     MessageIdConflict,
     MessageInvalid,
+    NoActiveTurn,
     NoSpeech,
     OauthClientNotAllowed,
     OauthResourceInvalid,
@@ -372,6 +378,7 @@ pub enum OneSayErrorCode {
     ResourceStateInvalid,
     ResumeStateExpired,
     RoomClosed,
+    SandboxNotConfigured,
     SequenceGap,
     ServiceUnavailable,
     SignalNotFound,
@@ -387,6 +394,7 @@ pub enum OneSayErrorCode {
     TokenAudienceInvalid,
     TokenExpired,
     TokenInvalid,
+    UnsupportedContent,
     UsagePipelineUnavailable,
     VisitorBusy,
 }
@@ -401,6 +409,7 @@ pub struct ErrorCodeMetadata {
 }
 
 static ERROR_CODE_METADATA: &[ErrorCodeMetadata] = &[
+    ErrorCodeMetadata { code: OneSayErrorCode::AclListFull, wire_code: "acl_list_full", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::AgentBusy, wire_code: "agent_busy", category: "resource", http_status: Some(409), retryable: true },
     ErrorCodeMetadata { code: OneSayErrorCode::AgentControlTimeout, wire_code: "agent_control_timeout", category: "task_provider", http_status: Some(504), retryable: true },
     ErrorCodeMetadata { code: OneSayErrorCode::AgentControlUnsupported, wire_code: "agent_control_unsupported", category: "resource", http_status: Some(409), retryable: false },
@@ -431,6 +440,7 @@ static ERROR_CODE_METADATA: &[ErrorCodeMetadata] = &[
     ErrorCodeMetadata { code: OneSayErrorCode::CapabilityRegistryMismatch, wire_code: "capability_registry_mismatch", category: "protocol", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::CapabilityRevisionConflict, wire_code: "capability_revision_conflict", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::CapacityBusy, wire_code: "capacity_busy", category: "quota_rate", http_status: Some(429), retryable: true },
+    ErrorCodeMetadata { code: OneSayErrorCode::CapacityExceeded, wire_code: "capacity_exceeded", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::CatalogDraftStale, wire_code: "catalog_draft_stale", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::ClientAudioCaptureFailed, wire_code: "client_audio_capture_failed", category: "client_esp32", http_status: None, retryable: true },
     ErrorCodeMetadata { code: OneSayErrorCode::ClientBufferOverflow, wire_code: "client_buffer_overflow", category: "client_esp32", http_status: None, retryable: false },
@@ -460,8 +470,12 @@ static ERROR_CODE_METADATA: &[ErrorCodeMetadata] = &[
     ErrorCodeMetadata { code: OneSayErrorCode::GrantMissing, wire_code: "grant_missing", category: "authorization", http_status: Some(403), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::HeartbeatTimeout, wire_code: "heartbeat_timeout", category: "protocol", http_status: Some(408), retryable: true },
     ErrorCodeMetadata { code: OneSayErrorCode::IdempotencyConflict, wire_code: "idempotency_conflict", category: "request", http_status: Some(409), retryable: false },
+    ErrorCodeMetadata { code: OneSayErrorCode::MemoryBackendUnavailable, wire_code: "memory_backend_unavailable", category: "validation", http_status: Some(422), retryable: false },
+    ErrorCodeMetadata { code: OneSayErrorCode::MemoryConfigInvalid, wire_code: "memory_config_invalid", category: "validation", http_status: Some(422), retryable: false },
+    ErrorCodeMetadata { code: OneSayErrorCode::MemoryConfigUnsupported, wire_code: "memory_config_unsupported", category: "validation", http_status: Some(422), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::MessageIdConflict, wire_code: "message_id_conflict", category: "protocol", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::MessageInvalid, wire_code: "message_invalid", category: "protocol", http_status: Some(400), retryable: false },
+    ErrorCodeMetadata { code: OneSayErrorCode::NoActiveTurn, wire_code: "no_active_turn", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::NoSpeech, wire_code: "no_speech", category: "task_provider", http_status: Some(422), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::OauthClientNotAllowed, wire_code: "oauth_client_not_allowed", category: "agent", http_status: Some(403), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::OauthResourceInvalid, wire_code: "oauth_resource_invalid", category: "agent", http_status: Some(401), retryable: false },
@@ -488,6 +502,7 @@ static ERROR_CODE_METADATA: &[ErrorCodeMetadata] = &[
     ErrorCodeMetadata { code: OneSayErrorCode::ResourceStateInvalid, wire_code: "resource_state_invalid", category: "resource", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::ResumeStateExpired, wire_code: "resume_state_expired", category: "protocol", http_status: Some(410), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::RoomClosed, wire_code: "room_closed", category: "resource", http_status: Some(409), retryable: false },
+    ErrorCodeMetadata { code: OneSayErrorCode::SandboxNotConfigured, wire_code: "sandbox_not_configured", category: "resource", http_status: Some(503), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::SequenceGap, wire_code: "sequence_gap", category: "protocol", http_status: Some(409), retryable: true },
     ErrorCodeMetadata { code: OneSayErrorCode::ServiceUnavailable, wire_code: "service_unavailable", category: "resource", http_status: Some(503), retryable: true },
     ErrorCodeMetadata { code: OneSayErrorCode::SignalNotFound, wire_code: "signal_not_found", category: "resource", http_status: Some(404), retryable: false },
@@ -503,6 +518,7 @@ static ERROR_CODE_METADATA: &[ErrorCodeMetadata] = &[
     ErrorCodeMetadata { code: OneSayErrorCode::TokenAudienceInvalid, wire_code: "token_audience_invalid", category: "authentication", http_status: Some(401), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::TokenExpired, wire_code: "token_expired", category: "authentication", http_status: Some(401), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::TokenInvalid, wire_code: "token_invalid", category: "authentication", http_status: Some(401), retryable: false },
+    ErrorCodeMetadata { code: OneSayErrorCode::UnsupportedContent, wire_code: "unsupported_content", category: "request", http_status: Some(409), retryable: false },
     ErrorCodeMetadata { code: OneSayErrorCode::UsagePipelineUnavailable, wire_code: "usage_pipeline_unavailable", category: "quota_rate", http_status: Some(503), retryable: true },
     ErrorCodeMetadata { code: OneSayErrorCode::VisitorBusy, wire_code: "visitor_busy", category: "quota_rate", http_status: Some(429), retryable: false },
 ];
@@ -935,7 +951,7 @@ static OPERATIONS: &[OperationSpec] = &[
         has_request_body: true,
         path_params: &[],
         query_params: &[],
-        summary: "Claim a pending hardware device pairing session",
+        summary: "Claim a pending device pairing session",
     },
     OperationSpec {
         id: OneSayOperationId::ClearAgentDefinitionBrainSecret,
@@ -1190,7 +1206,7 @@ static OPERATIONS: &[OperationSpec] = &[
         has_request_body: true,
         path_params: &[],
         query_params: &[],
-        summary: "Start a hardware device pairing session",
+        summary: "Start a device pairing session",
     },
     OperationSpec {
         id: OneSayOperationId::CreateDeviceProvisioningSession,
@@ -2599,7 +2615,7 @@ static OPERATIONS: &[OperationSpec] = &[
         is_device_principal: false,
         has_request_body: false,
         path_params: &[],
-        query_params: &["cursor", "environment_id", "limit", "project_id"],
+        query_params: &["agent_definition_id", "application_id", "cursor", "environment_id", "limit", "project_id", "scope_kind"],
         summary: "List the caller's integration connections",
     },
     OperationSpec {
@@ -2915,7 +2931,7 @@ static OPERATIONS: &[OperationSpec] = &[
         has_request_body: true,
         path_params: &[],
         query_params: &[],
-        summary: "Poll a hardware device pairing session for one-shot credentials",
+        summary: "Poll a device pairing session for one-shot credentials",
     },
     OperationSpec {
         id: OneSayOperationId::PublishCatalog,

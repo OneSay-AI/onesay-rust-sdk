@@ -1,4 +1,4 @@
-// Code generated from OneSay canonical specs (SHA-256: 57138b3a1336bbc4923ae70efc426ac44cb43eb7efde3582257954776ff03efa). DO NOT EDIT.
+// Code generated from OneSay canonical specs (SHA-256: 9c61a10f7e416f55ba531180885985e4fa12a9cb907fe8fcde82a05b6931a778). DO NOT EDIT.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -2570,25 +2570,31 @@ pub struct DevicePairingStartRequest {
     pub hardware_id: String,
     pub board_family: String,
     pub model: String,
-    pub gateway_host: String,
+    pub gateway_host: Option<String>,
     pub firmware_version: Option<String>,
     pub hardware_variant: Option<String>,
+    pub application_type: Option<String>,
 }
 
 impl DevicePairingStartRequest {
-    pub const WIRE_FIELDS: &'static [&'static str] = &["hardware_id", "board_family", "model", "gateway_host", "firmware_version", "hardware_variant"];
+    pub const WIRE_FIELDS: &'static [&'static str] = &["hardware_id", "board_family", "model", "gateway_host", "firmware_version", "hardware_variant", "application_type"];
 
     pub fn to_json_value(&self) -> JsonValue {
         let mut map = BTreeMap::new();
         map.insert("hardware_id".to_string(), JsonValue::String(self.hardware_id.clone()));
         map.insert("board_family".to_string(), JsonValue::String(self.board_family.clone()));
         map.insert("model".to_string(), JsonValue::String(self.model.clone()));
-        map.insert("gateway_host".to_string(), JsonValue::String(self.gateway_host.clone()));
+        if let Some(val) = &self.gateway_host {
+            map.insert("gateway_host".to_string(), JsonValue::String(val.clone()));
+        }
         if let Some(val) = &self.firmware_version {
             map.insert("firmware_version".to_string(), JsonValue::String(val.clone()));
         }
         if let Some(val) = &self.hardware_variant {
             map.insert("hardware_variant".to_string(), JsonValue::String(val.clone()));
+        }
+        if let Some(val) = &self.application_type {
+            map.insert("application_type".to_string(), JsonValue::String(val.clone()));
         }
         JsonValue::Object(map)
     }
@@ -2599,13 +2605,20 @@ impl DevicePairingStartRequest {
             hardware_id: decode_string_value(require_field(obj, "hardware_id", "DevicePairingStartRequest")?, "hardware_id")?,
             board_family: decode_string_value(require_field(obj, "board_family", "DevicePairingStartRequest")?, "board_family")?,
             model: decode_string_value(require_field(obj, "model", "DevicePairingStartRequest")?, "model")?,
-            gateway_host: decode_string_value(require_field(obj, "gateway_host", "DevicePairingStartRequest")?, "gateway_host")?,
+            gateway_host: match optional_field(obj, "gateway_host") {
+                Some(raw) => Some(decode_string_value(raw, "gateway_host")?),
+                None => None,
+            },
             firmware_version: match optional_field(obj, "firmware_version") {
                 Some(raw) => Some(decode_string_value(raw, "firmware_version")?),
                 None => None,
             },
             hardware_variant: match optional_field(obj, "hardware_variant") {
                 Some(raw) => Some(decode_string_value(raw, "hardware_variant")?),
+                None => None,
+            },
+            application_type: match optional_field(obj, "application_type") {
+                Some(raw) => Some(decode_string_value(raw, "application_type")?),
                 None => None,
             },
         })
@@ -2914,6 +2927,7 @@ impl DevicePairingWorkspaceSummary {
 pub struct DevicePairingLookupResource {
     pub session_id: String,
     pub status: String,
+    pub application_type: Option<String>,
     pub board_family: String,
     pub hardware_short_id: String,
     pub model: String,
@@ -2928,12 +2942,15 @@ pub struct DevicePairingLookupResource {
 }
 
 impl DevicePairingLookupResource {
-    pub const WIRE_FIELDS: &'static [&'static str] = &["session_id", "status", "board_family", "hardware_short_id", "model", "firmware_version", "hardware_variant", "ownership_state", "existing_device_id", "existing_project_id", "existing_environment_id", "expires_at", "workspaces"];
+    pub const WIRE_FIELDS: &'static [&'static str] = &["session_id", "status", "application_type", "board_family", "hardware_short_id", "model", "firmware_version", "hardware_variant", "ownership_state", "existing_device_id", "existing_project_id", "existing_environment_id", "expires_at", "workspaces"];
 
     pub fn to_json_value(&self) -> JsonValue {
         let mut map = BTreeMap::new();
         map.insert("session_id".to_string(), JsonValue::String(self.session_id.clone()));
         map.insert("status".to_string(), JsonValue::String(self.status.clone()));
+        if let Some(val) = &self.application_type {
+            map.insert("application_type".to_string(), JsonValue::String(val.clone()));
+        }
         map.insert("board_family".to_string(), JsonValue::String(self.board_family.clone()));
         map.insert("hardware_short_id".to_string(), JsonValue::String(self.hardware_short_id.clone()));
         map.insert("model".to_string(), JsonValue::String(self.model.clone()));
@@ -2963,6 +2980,10 @@ impl DevicePairingLookupResource {
         Ok(Self {
             session_id: decode_string_value(require_field(obj, "session_id", "DevicePairingLookupResource")?, "session_id")?,
             status: decode_string_value(require_field(obj, "status", "DevicePairingLookupResource")?, "status")?,
+            application_type: match optional_field(obj, "application_type") {
+                Some(raw) => Some(decode_string_value(raw, "application_type")?),
+                None => None,
+            },
             board_family: decode_string_value(require_field(obj, "board_family", "DevicePairingLookupResource")?, "board_family")?,
             hardware_short_id: decode_string_value(require_field(obj, "hardware_short_id", "DevicePairingLookupResource")?, "hardware_short_id")?,
             model: decode_string_value(require_field(obj, "model", "DevicePairingLookupResource")?, "model")?,

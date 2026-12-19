@@ -2,9 +2,9 @@
 
 # OneSay Rust SDK
 
-Add OneSay realtime voice, AI Agent calls, Control API management, RFC 8628 hardware companion pairing, and Standard Webhooks HMAC-SHA256 verification to Rust services, robotics nodes, and native applications: deterministic OpenAPI-generated contracts, zero external crate dependencies, `#![forbid(unsafe_code)]`, and direct pre-join `OneSayTokenSource` composition with unmodified upstream [`livekit/rust-sdks`](https://github.com/livekit/rust-sdks) (`livekit::Room::connect`).
+Add OneSay realtime voice, AI Agent calls, Control API management, RFC 8628 hardware companion pairing, and Standard Webhooks HMAC-SHA256 verification to Rust services, robotics nodes, and native applications: deterministic OpenAPI-generated contracts, built-in `ureq` + `rustls` HTTPS transport, `#![forbid(unsafe_code)]`, and direct pre-join `OneSayTokenSource` composition with unmodified upstream [`livekit/rust-sdks`](https://github.com/livekit/rust-sdks) (`livekit::Room::connect`).
 
-**Preview** · Rust Edition 2021 · Zero external crate dependencies · `#![forbid(unsafe_code)]` · [English](README.md) | [简体中文](README.zh-CN.md)
+**Preview** · Rust Edition 2021 (MSRV 1.88) · Built-in `ureq` + `rustls` HTTPS · `#![forbid(unsafe_code)]` · [English](README.md) | [简体中文](README.zh-CN.md)
 
 > APIs may change while this SDK is in preview.
 
@@ -12,28 +12,28 @@ Add OneSay realtime voice, AI Agent calls, Control API management, RFC 8628 hard
 
 | Capability | Summary |
 | --- | --- |
-| Zero-dependency safe core | `onesay-sdk` uses only the Rust standard library (`std`) with `#![forbid(unsafe_code)]`: built-in RFC 6234 SHA-256, RFC 2104 HMAC-SHA256, RFC 5869 HKDF-SHA256, constant-time comparison, bounded HTTP/1.1 loopback transport, and pluggable `HttpTransport` trait |
+| Minimal safe core & built-in HTTPS | `onesay-sdk` enforces `#![forbid(unsafe_code)]` and pairs audited standard crates (`sha2`, `hmac`, `zeroize`, `subtle`, `base64`, `hex`, `getrandom`, `time`) with a bounded `ureq` HTTP/HTTPS transport (`StdHttpTransport`, `rustls` enabled by default, zero Tokio runtime) plus a pluggable `HttpTransport` trait |
 | Strict Client / Server separation | `OneSayControlClient` rejects `osp_*` server API keys at construction and on every `TokenProvider` call; `OneSayServerClient` explicitly supports trusted backend `osp_*` credentials |
 | LiveKit `TokenSource` composition | `OneSayTokenSource`, `connect_with_token_source`, and `connect_with_token_source_async` hand zeroize-on-drop credentials straight to unmodified `livekit::Room::connect` without wrapping or hiding `livekit::Room` |
 | Pre-join admission modes | Guest call links (`POST /v1/agent-calls/join` with in-memory `rejoin_secret` rotation and `clear_secrets()`), authenticated Room admission (`POST /v1/rtc/connections` with HTTP 202 `:ready-<n>` polling), and device-initiated calls (`POST /v1/devices/{device_id}/agent-calls`) |
 | Visitor content consent | Thread-safe monotonic `(state, epoch)` `OneSayConsentStateMachine` and non-intrusive `OneSayConsentObserver` plus guest grant and withdraw helpers |
-| Opt-in E2EE media-key polling | `OneSayE2eeKeyPoller` polls `/media-keys` every 15 s with built-in RFC 5869 `hkdf_sha256`, stages future epochs before active epochs, zeroizes temporary buffers, and retains keys across transient HTTP/429 errors |
+| E2EE media keys | `OneSayMediaKeyController` reads the connection's keys once before `Room::connect`, then again only on a server rotation notice (LiveKit data topic `onesay.e2ee.rotate` with no sender participant), on reconnect, or to self-heal after an E2EE failure or a track from an unknown publisher. No polling and no local clock; keys go to the upstream LiveKit key provider (HKDF frame keys, the same as the JavaScript SDK's, through `LiveKitE2eeKeyProviderProfile`), receivers before the local sender, and a failed refresh keeps the installed keys and the call |
 | Standard Webhooks verification | Constant-time HMAC-SHA256 verification (`verify_webhook_headers`, `parse_webhook_event`) with multi-secret rotation and injectable `now_unix_secs` replay tolerance |
-| Hardware companion pairing | RFC 8628 QR URL parser with Crockford Base32 normalization (`parse_pairing_qr_url`), `lookup_device_pairing`, `claim_device_pairing`, and `list_my_devices` |
+| Device pairing & token exchange | RFC 8628 QR URL parser with Crockford Base32 normalization (`parse_pairing_qr_url`), `create_device_pairing` (supporting `esp32_device` and `desktop_app`), `poll_device_pairing`, `exchange_device_access_token`, `lookup_device_pairing`, `claim_device_pairing`, and `list_my_devices` |
 
 ## Modules
 
 | Module | Purpose |
 | --- | --- |
 | `onesay_sdk::control` | OpenAPI-generated spec and DTO models (`generated_spec`, `generated_models`), `OneSayControlClient`, `OneSayServerClient`, `HttpTransport` / `StdHttpTransport`, `OneSayError`, canonical JSON and Consent SHA-256 (`canonical`), `Idempotency-Key` (`idempotency`), RFC 8628 hardware pairing (`pairing`), and Standard Webhooks HMAC-SHA256 (`webhooks`) |
-| `onesay_sdk::rtc` | `OneSayTokenSource`, `LiveKitJoinCredentials`, `OneSayConsentStateMachine`, `OneSayConsentObserver`, `OneSayE2eeKeyPoller`, `fetch_call_end_reason`, `connect_with_token_source`, and `connect_with_token_source_async` |
-| `onesay_sdk::crypto` | Pure-`std` RFC 6234 SHA-256, RFC 2104 HMAC-SHA256, RFC 5869 HKDF-SHA256, constant-time byte comparison, RFC 4648 Base64, buffer zeroization, and RFC 3339 UTC timestamp parsing |
+| `onesay_sdk::rtc` | `OneSayTokenSource`, `LiveKitJoinCredentials`, `OneSayConsentStateMachine`, `OneSayConsentObserver`, `OneSayMediaKeyController`, `fetch_call_end_reason`, `connect_with_token_source`, and `connect_with_token_source_async` |
+| `onesay_sdk::crypto` | Audited RFC 6234 SHA-256 (`sha2`), RFC 2104 HMAC-SHA256 (`hmac`), RFC 5869 HKDF-SHA256, constant-time byte comparison (`subtle`), DSE-proof buffer zeroization (`zeroize`), RFC 4648 Base64 (`base64`), OS CSPRNG UUIDv4 (`getrandom`), and RFC 3339 / RFC 9110 UTC timestamp parsing (`time`) |
 
 ## Requirements
 
-- **Rust 2021 edition (stable `rustc` / `cargo`).** Core compilation and `cargo test --offline` require zero external crates.
-- **Production HTTPS transport:** Inject a TLS-backed `HttpTransport` (for example wrapping `reqwest`, `hyper`, or `ureq`) via `OneSayClientConfig::with_transport` for `https://` requests; the built-in `StdHttpTransport` serves loopback HTTP (`127.0.0.1`, `localhost`, `[::1]`) offline.
-- **Upstream LiveKit Rust SDK (optional):** Add the unmodified `livekit` crate from [`livekit/rust-sdks`](https://github.com/livekit/rust-sdks) to your application's `Cargo.toml` when connecting to live WebRTC rooms.
+- **Rust 2021 edition (stable `rustc` / `cargo` >= 1.88).** Core compilation and `cargo test --offline` depend only on `ureq` (`rustls` feature enabled by default for HTTPS; pass `--no-default-features` for a minimal pure-Rust HTTP-only build when injecting your own TLS `HttpTransport`) and audited permissive-license cryptographic/encoding/timestamp crates (`sha2`, `hmac`, `zeroize`, `subtle`, `base64`, `hex`, `getrandom`, `time`).
+- **Built-in HTTPS transport:** `StdHttpTransport` supports production `https://` endpoints out of the box via `ureq` + `rustls` (`ring` + `webpki-roots`), with `3xx` redirects refused, streaming response byte caps, and loopback HTTP (`127.0.0.1`, `localhost`, `[::1]`) for local testing. Callers needing custom TLS roots, proxies, or an existing `reqwest`/`hyper` client can still inject a custom `HttpTransport` via `OneSayClientConfig::with_transport`.
+- **Upstream LiveKit Rust SDK (optional):** Add the unmodified `livekit` crate (`>= 0.7.34`) from [`livekit/rust-sdks`](https://github.com/livekit/rust-sdks) to your application's `Cargo.toml` when connecting to live WebRTC rooms.
 - **OneSay account and project.** Defaults to `OneSayEnvironment::production()` (`https://api.onesay.com`). Pass `OneSayEnvironment::custom(url)` to target another regional node; realtime SFU endpoints come dynamically from pre-join admission.
 
 ## Installation
@@ -42,10 +42,10 @@ Add `onesay-sdk` from GitHub in your application's `Cargo.toml`:
 
 ```toml
 [dependencies]
-onesay-sdk = { git = "https://github.com/OneSay-AI/onesay-rust-sdk.git", tag = "v0.2.0" }
+onesay-sdk = { git = "https://github.com/OneSay-AI/onesay-rust-sdk.git", tag = "v0.2.1" }
 ```
 
-When connecting directly to LiveKit WebRTC rooms, also add the unmodified upstream `livekit` crate (and your chosen async runtime / TLS HTTP client) to your application's `Cargo.toml`.
+When connecting directly to LiveKit WebRTC rooms, also add the unmodified upstream `livekit` crate (`>= 0.7.34`, and your async runtime) to your application's `Cargo.toml`.
 
 ## Quick start
 
@@ -56,13 +56,9 @@ use std::sync::Arc;
 use onesay_sdk::rtc::{connect_with_token_source_async, GuestConfig, OneSayTokenSource, TokenSourceOptions};
 use onesay_sdk::OneSayEnvironment;
 
-async fn join_call(
-    join_secret: String,
-    tls_transport: Arc<dyn onesay_sdk::control::HttpTransport>,
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn join_call(join_secret: String) -> Result<(), Box<dyn std::error::Error>> {
     let mut cfg = GuestConfig::new(join_secret, "Visitor");
     cfg.environment = OneSayEnvironment::production();
-    cfg.transport = tls_transport;
 
     let token_source = OneSayTokenSource::guest(cfg, TokenSourceOptions::default())?;
 
@@ -116,7 +112,7 @@ use onesay_sdk::{OneSayClientConfig, OneSayControlClient};
 let parsed = parse_pairing_qr_url(scanned_url, &[])?;
 let client = OneSayControlClient::with_token_provider(
     fetch_short_lived_user_token,
-    OneSayClientConfig::new().with_transport(tls_transport),
+    OneSayClientConfig::new(),
 )?;
 let _lookup = client.lookup_device_pairing(&parsed.user_code, None)?;
 let _claimed = client.claim_device_pairing(
@@ -140,13 +136,13 @@ Key notes:
 - **Server-authoritative JWT expiry:** The SDK never compares RTC JWT `exp` claims against the local wall clock, avoiding false failures under clock skew.
 - **Zero post-join renewal:** After connecting to LiveKit, no Control API renewal or local expiry timer runs.
 
-For a complete walkthrough covering custom TLS `HttpTransport` wiring, backend `OneSayServerClient`, authenticated Room admission, visitor content consent, E2EE key polling, and post-disconnect diagnostics, see the [Quickstart](docs/QUICKSTART.md).
+For a complete walkthrough covering custom TLS `HttpTransport` wiring, backend `OneSayServerClient`, authenticated Room admission, visitor content consent, E2EE media keys, and post-disconnect diagnostics, see the [Quickstart](docs/QUICKSTART.md).
 
 ## Examples
 
 | Example | Shows |
 | --- | --- |
-| [`examples/voice_agent_quickstart.rs`](examples/voice_agent_quickstart.rs) | Zero-dependency offline-runnable quickstart showing `OneSayTokenSource`, transparent `connect_with_token_source` handoff to `livekit::Room::connect`, monotonic `OneSayConsentObserver`, and RFC 8628 `parse_pairing_qr_url` |
+| [`examples/voice_agent_quickstart.rs`](examples/voice_agent_quickstart.rs) | Offline-runnable quickstart showing `OneSayTokenSource`, transparent `connect_with_token_source` handoff to `livekit::Room::connect`, monotonic `OneSayConsentObserver`, and RFC 8628 `parse_pairing_qr_url` |
 
 ## Documentation
 
@@ -176,4 +172,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 OneSay's own source code is licensed under the Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-Optional third-party crates retain their own licenses (including `livekit/rust-sdks`) and are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Direct and optional third-party crates retain their own licenses (including `ureq`, its default `rustls` TLS stack, and optional `livekit/rust-sdks`) and are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier, Condvar, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,8 +16,8 @@ use onesay_sdk::control::errors::OneSayError;
 use onesay_sdk::control::generated_models::{
     AgentCallJoinRequest, AgentCallJoinResource, DeviceAgentCallStartRequest, DeviceAgentCallState,
     RTCConnectionAdmissionResource, RTCConnectionCapabilities, RTCConnectionCreateRequest,
-    RTCConnectionMaterial, RTCConnectionResource, RTCMediaKeyEntry, RTCMediaKeyReceiver,
-    RTCMediaKeySender, RTCMediaKeysResource, RTCRoomPreparationAcceptedResource,
+    RTCConnectionMaterial, RTCConnectionResource, RTCMediaKeyEntry, RTCMediaKeyGeneration,
+    RTCMediaKeyReceiver, RTCMediaKeySender, RTCMediaKeysResource, RTCRoomPreparationAcceptedResource,
     VisitorConsentRequest, VisitorConsentWithdrawRequest, VisitorContentConsentDecisionInput,
     VisitorContentConsentResource, VisitorContentConsentState,
 };
@@ -25,16 +25,16 @@ use onesay_sdk::control::generated_spec::{
     OneSayEnvironment, OneSayErrorCode, IDEMPOTENCY_KEY_HEADER, REGISTRY_DIGEST_HEADER,
 };
 use onesay_sdk::control::transport::{HttpRequest, HttpResponse, HttpTransport, StdHttpTransport};
-use onesay_sdk::crypto::{
-    base64_encode_std, base64_encode_url_nopad, hkdf_sha256, parse_rfc3339_utc,
-};
+use onesay_sdk::crypto::{base64_encode_std, base64_encode_url_nopad};
 use onesay_sdk::rtc::{
     connect_with_token_source, connect_with_token_source_async, fetch_call_end_reason,
-    parse_consent_from_attributes, AuthenticatedConfig, CallEndDiagnosisRequest, ConnectError,
-    ConsentSnapshot, DeviceConfig, E2eeKeyPollErrorEvent, E2eeKeyPollerConfig, GuestConfig,
-    LiveKitE2eeKeyProviderProfile, MediaKeySink, OneSayConsentObserver, OneSayConsentStateMachine,
-    OneSayE2eeKeyPoller, OneSayTokenSource, TokenSourceOptions, CONSENT_ATTR_CONTENT_DELIVERY,
-    CONSENT_ATTR_EPOCH,
+    is_server_rotation_notice, parse_consent_from_attributes, AuthenticatedConfig,
+    CallEndDiagnosisRequest, ConnectError, ConsentSnapshot, DeviceConfig, GuestConfig,
+    LiveKitE2eeKeyProviderProfile, LocalIdentityFn, MediaKeyControllerConfig, MediaKeyRunAfterFn,
+    MediaKeySink, MediaKeyTask, MediaKeysReader, OneSayConsentObserver, OneSayConsentStateMachine,
+    OneSayMediaKeyController, OneSayTokenSource, TokenSourceOptions, CONSENT_ATTR_CONTENT_DELIVERY,
+    CONSENT_ATTR_EPOCH, E2EE_KEYRING_SIZE, E2EE_MAX_BACKOFF_RETRIES, E2EE_MAX_RECEIVERS,
+    E2EE_MAX_ROTATION_NOTICE_BYTES, E2EE_REFRESH_BACKOFF, E2EE_ROTATION_TOPIC,
 };
 
 fn assert_send_sync<T: Send + Sync>() {}
@@ -47,7 +47,7 @@ fn all_public_runtime_types_are_send_and_sync() {
     assert_send_sync::<OneSayTokenSource>();
     assert_send_sync::<OneSayConsentStateMachine>();
     assert_send_sync::<OneSayConsentObserver>();
-    assert_send_sync::<OneSayE2eeKeyPoller>();
+    assert_send_sync::<OneSayMediaKeyController>();
 }
 
 fn build_demo_jwt(payload_json: &str) -> String {
@@ -648,170 +648,748 @@ fn consent_state_machine_observer_and_empty_identity_guard() {
     assert_eq!(events.lock().unwrap().len(), 3);
 }
 
-#[test]
-fn e2ee_key_poller_stages_future_before_active_hkdf_and_retains_on_429() {
-    #[derive(Default)]
-    struct RecordingSink {
-        ops: Mutex<Vec<String>>,
-        installed_bytes: Mutex<Vec<(String, u32, Vec<u8>)>>,
+const E2EE_CONNECTION: &str = "conn_e2ee";
+const E2EE_ROOM: &str = "room_e2ee";
+
+fn media_identity(fill: char) -> String {
+    std::iter::repeat_n(fill, 32).collect()
+}
+
+fn key_tag(identity: &str, version: i64) -> u8 {
+    identity.as_bytes()[0].wrapping_add(version as u8)
+}
+
+fn generation_key(identity: &str, generation: i64) -> RTCMediaKeyGeneration {
+    RTCMediaKeyGeneration {
+        key_generation: generation,
+        key_index: (generation % 16) as i32,
+        key: base64_encode_std(&[key_tag(identity, generation); 32]),
     }
-    impl MediaKeySink for RecordingSink {
-        fn install_media_key(
-            &self,
-            key_data: &[u8],
-            participant_identity: &str,
-            key_index: u32,
-        ) -> Result<(), OneSayError> {
-            self.ops
-                .lock()
-                .unwrap()
-                .push(format!("install:{participant_identity}:{key_index}"));
-            self.installed_bytes.lock().unwrap().push((
-                participant_identity.to_string(),
-                key_index,
-                key_data.to_vec(),
-            ));
-            Ok(())
-        }
-        fn activate_sender_key_index(
-            &self,
-            key_index: u32,
-            participant_identity: &str,
-        ) -> Result<(), OneSayError> {
-            self.ops
-                .lock()
-                .unwrap()
-                .push(format!("activate:{participant_identity}:{key_index}"));
-            Ok(())
-        }
+}
+
+fn generation_resource(sender: Option<(&str, i64)>, receivers: &[(&str, i64)]) -> RTCMediaKeysResource {
+    RTCMediaKeysResource {
+        connection_id: E2EE_CONNECTION.to_string(),
+        connection_generation: 1,
+        media_encryption: "e2ee".to_string(),
+        key_model: Some("generation".to_string()),
+        root_version: "1".to_string(),
+        issued_at: "2030-01-01T00:00:00Z".to_string(),
+        expires_at: None,
+        sender: sender.map(|(identity, generation)| RTCMediaKeySender {
+            publisher_identity: identity.to_string(),
+            keys: None,
+            current_key: Some(generation_key(identity, generation)),
+        }),
+        receivers: receivers
+            .iter()
+            .map(|(identity, generation)| RTCMediaKeyReceiver {
+                publication_id: None,
+                publisher_identity: identity.to_string(),
+                keys: None,
+                current_key: Some(generation_key(identity, *generation)),
+            })
+            .collect(),
+    }
+}
+
+fn rotation_notice(room: &str, identity: &str, generation: i64, reason: &str) -> Vec<u8> {
+    format!(
+        r#"{{"v":1,"room_id":"{room}","publisher_identity":"{identity}","key_generation":{generation},"reason":"{reason}"}}"#
+    )
+    .into_bytes()
+}
+
+fn rate_limited_error() -> OneSayError {
+    OneSayError {
+        code: Some(OneSayErrorCode::RateLimited),
+        raw_code: "rate_limited".to_string(),
+        status: Some(429),
+        error_type: "sdk.http_rate_limited".to_string(),
+        message: "rate limited".to_string(),
+        request_id: None,
+        retry_after_ms: Some(1000),
+        details: None,
+        retryable: true,
+    }
+}
+
+#[derive(Default)]
+struct RecordingMediaKeySink {
+    ops: Mutex<Vec<String>>,
+    materials: Mutex<Vec<Vec<u8>>>,
+    /// The next this many `activate_sender_key_index` calls fail (each call is still recorded).
+    activation_failures: Mutex<usize>,
+}
+
+impl RecordingMediaKeySink {
+    fn ops(&self) -> Vec<String> {
+        self.ops.lock().unwrap().clone()
+    }
+}
+
+impl MediaKeySink for RecordingMediaKeySink {
+    fn install_media_key(
+        &self,
+        key_data: &[u8],
+        participant_identity: &str,
+        key_index: u32,
+    ) -> Result<(), OneSayError> {
+        self.ops
+            .lock()
+            .unwrap()
+            .push(format!("install:{participant_identity}:{key_index}"));
+        self.materials.lock().unwrap().push(key_data.to_vec());
+        Ok(())
     }
 
-    let raw_key_active = [0x11u8; 32];
-    let raw_key_future = [0x22u8; 32];
-    let raw_key_recv = [0x33u8; 32];
-    let fail_next = Arc::new(AtomicBool::new(false));
-    let fail_clone = Arc::clone(&fail_next);
-
-    let fetcher = Arc::new(move || -> Result<RTCMediaKeysResource, OneSayError> {
-        if fail_clone.load(Ordering::SeqCst) {
-            return Err(OneSayError {
-                code: Some(OneSayErrorCode::RateLimited),
-                raw_code: "rate_limited".to_string(),
-                status: Some(429),
-                error_type: "sdk.http_rate_limited".to_string(),
-                message: "rate limited".to_string(),
-                request_id: None,
-                retry_after_ms: Some(1000),
-                details: None,
-                retryable: true,
-            });
+    fn activate_sender_key_index(
+        &self,
+        key_index: u32,
+        participant_identity: &str,
+    ) -> Result<(), OneSayError> {
+        self.ops
+            .lock()
+            .unwrap()
+            .push(format!("activate:{participant_identity}:{key_index}"));
+        let mut left = self.activation_failures.lock().unwrap();
+        if *left > 0 {
+            *left -= 1;
+            return Err(activation_error());
         }
-        Ok(RTCMediaKeysResource {
-            connection_id: "conn_e2ee_1".to_string(),
-            connection_generation: 1,
-            media_encryption: "e2ee".to_string(),
-            key_model: None,
-            root_version: "1".to_string(),
-            issued_at: "2030-01-01T00:00:00Z".to_string(),
-            expires_at: Some("2030-01-01T02:00:00Z".to_string()),
-            sender: Some(RTCMediaKeySender {
-                publisher_identity: "local_user".to_string(),
-                keys: Some(vec![
-                    RTCMediaKeyEntry {
-                        epoch: 1,
-                        key_index: 1,
-                        starts_at: "2030-01-01T00:00:00Z".to_string(),
-                        ends_at: "2030-01-01T01:00:00Z".to_string(),
-                        key: base64_encode_std(&raw_key_active),
-                    },
-                    RTCMediaKeyEntry {
-                        epoch: 2,
-                        key_index: 2,
-                        starts_at: "2030-01-01T01:30:00Z".to_string(), // > 1h ahead -> staged, not prematurely activated
-                        ends_at: "2030-01-01T02:30:00Z".to_string(),
-                        key: base64_encode_std(&raw_key_future),
-                    },
-                ]),
-                current_key: None,
-            }),
-            receivers: vec![RTCMediaKeyReceiver {
-                publication_id: Some("pub_agent".to_string()),
-                publisher_identity: "agent_1".to_string(),
-                keys: Some(vec![RTCMediaKeyEntry {
-                    epoch: 1,
-                    key_index: 1,
-                    starts_at: "2030-01-01T00:00:00Z".to_string(),
-                    ends_at: "2030-01-01T01:00:00Z".to_string(),
-                    key: base64_encode_std(&raw_key_recv),
-                }]),
-                current_key: None,
-            }],
+        Ok(())
+    }
+}
+
+fn activation_error() -> OneSayError {
+    OneSayError {
+        code: Some(OneSayErrorCode::ServiceUnavailable),
+        raw_code: "service_unavailable".to_string(),
+        status: None,
+        error_type: "test.frame_cryptor_unavailable".to_string(),
+        message: "frame cryptor unavailable".to_string(),
+        request_id: None,
+        retry_after_ms: None,
+        details: None,
+        retryable: true,
+    }
+}
+
+/// Injected one-shot scheduler: zero-delay tasks run inline, delayed tasks wait for `fire_next`.
+#[derive(Default)]
+struct ManualScheduler {
+    delays: Mutex<Vec<Duration>>,
+    pending: Mutex<Vec<MediaKeyTask>>,
+}
+
+impl ManualScheduler {
+    fn hook(self: &Arc<Self>) -> MediaKeyRunAfterFn {
+        let scheduler = Arc::clone(self);
+        Arc::new(move |delay: Duration, task: MediaKeyTask| {
+            if delay.is_zero() {
+                task();
+            } else {
+                scheduler.delays.lock().unwrap().push(delay);
+                scheduler.pending.lock().unwrap().push(task);
+            }
         })
-    });
+    }
 
-    let sink = Arc::new(RecordingSink::default());
-    let errors_seen = Arc::new(Mutex::new(Vec::<E2eeKeyPollErrorEvent>::new()));
-    let errs_clone = Arc::clone(&errors_seen);
-    let now_fixed = parse_rfc3339_utc("2030-01-01T00:05:00Z").expect("now");
+    fn fire_next(&self) -> bool {
+        let task = {
+            let mut pending = self.pending.lock().unwrap();
+            if pending.is_empty() {
+                None
+            } else {
+                Some(pending.remove(0))
+            }
+        };
+        match task {
+            Some(task) => {
+                task();
+                true
+            }
+            None => false,
+        }
+    }
 
-    let mut cfg = E2eeKeyPollerConfig::with_fetcher(
-        "conn_e2ee_1",
-        1,
-        fetcher,
-        Arc::clone(&sink) as Arc<dyn MediaKeySink>,
+    fn delays(&self) -> Vec<Duration> {
+        self.delays.lock().unwrap().clone()
+    }
+
+    fn pending_count(&self) -> usize {
+        self.pending.lock().unwrap().len()
+    }
+}
+
+struct MediaKeyHarness {
+    controller: OneSayMediaKeyController,
+    sink: Arc<RecordingMediaKeySink>,
+    reads: Arc<AtomicUsize>,
+    response: Arc<Mutex<Result<RTCMediaKeysResource, OneSayError>>>,
+    failures: Arc<Mutex<Vec<OneSayError>>>,
+    scheduler: Arc<ManualScheduler>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl MediaKeyHarness {
+    fn new(initial: Result<RTCMediaKeysResource, OneSayError>, local_identity: Option<String>) -> Self {
+        let sink = Arc::new(RecordingMediaKeySink::default());
+        let reads = Arc::new(AtomicUsize::new(0));
+        let response = Arc::new(Mutex::new(initial));
+        let failures = Arc::new(Mutex::new(Vec::new()));
+        let scheduler = Arc::new(ManualScheduler::default());
+        let gate = Arc::new((Mutex::new(true), Condvar::new()));
+
+        let read_count = Arc::clone(&reads);
+        let read_response = Arc::clone(&response);
+        let read_gate = Arc::clone(&gate);
+        let read: MediaKeysReader = Arc::new(move || {
+            read_count.fetch_add(1, Ordering::SeqCst);
+            let (open, wake) = &*read_gate;
+            drop(wake.wait_while(open.lock().unwrap(), |open| !*open).unwrap());
+            read_response.lock().unwrap().clone()
+        });
+        let mut config = MediaKeyControllerConfig::with_reader(
+            E2EE_CONNECTION,
+            E2EE_ROOM,
+            1,
+            read,
+            Arc::clone(&sink) as Arc<dyn MediaKeySink>,
+        );
+        let failed = Arc::clone(&failures);
+        config.failed = Some(Arc::new(move |error| failed.lock().unwrap().push(error)));
+        config.local_identity = local_identity.map(|identity| {
+            let getter: LocalIdentityFn = Arc::new(move || Some(identity.clone()));
+            getter
+        });
+        config.run_after = Some(scheduler.hook());
+        let controller = OneSayMediaKeyController::new(config).expect("controller");
+        Self {
+            controller,
+            sink,
+            reads,
+            response,
+            failures,
+            scheduler,
+            gate,
+        }
+    }
+
+    fn set_response(&self, next: Result<RTCMediaKeysResource, OneSayError>) {
+        *self.response.lock().unwrap() = next;
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    fn set_gate(&self, open: bool) {
+        let (flag, wake) = &*self.gate;
+        *flag.lock().unwrap() = open;
+        wake.notify_all();
+    }
+
+    fn failures(&self) -> usize {
+        self.failures.lock().unwrap().len()
+    }
+}
+
+#[test]
+fn media_key_controller_installs_generation_receivers_first_then_sender_and_activates() {
+    let sender = media_identity('a');
+    let peer_zero = media_identity('b');
+    let peer_five = media_identity('c');
+    let h = MediaKeyHarness::new(
+        Ok(generation_resource(
+            Some((&sender, 2)),
+            &[(&peer_zero, 0), (&peer_five, 5)],
+        )),
+        None,
     );
-    cfg.derive_hkdf = true;
-    cfg.hkdf_salt = b"onesay-e2ee-salt".to_vec();
-    cfg.hkdf_info_prefix = "onesay.e2ee:".to_string();
-    cfg.now_fn = Some(Arc::new(move || now_fixed));
-    cfg.on_error = Some(Arc::new(move |evt| {
-        errs_clone.lock().unwrap().push(evt);
-    }));
 
-    let poller = OneSayE2eeKeyPoller::new(cfg).expect("poller");
-    assert!(poller.refresh_once());
-
-    // Exact installation order: receiver -> FUTURE sender epoch 2 -> ACTIVE sender epoch 1 -> activate 1!
+    h.controller.refresh().expect("join-time refresh");
+    assert_eq!(h.reads(), 1);
     assert_eq!(
-        *sink.ops.lock().unwrap(),
+        h.sink.ops(),
         vec![
-            "install:agent_1:1",
-            "install:local_user:2",
-            "install:local_user:1",
-            "activate:local_user:1",
+            format!("install:{peer_zero}:0"),
+            format!("install:{peer_five}:5"),
+            format!("install:{sender}:2"),
+            format!("activate:{sender}:2"),
+        ]
+    );
+    assert_eq!(
+        *h.sink.materials.lock().unwrap(),
+        vec![
+            vec![key_tag(&peer_zero, 0); 32],
+            vec![key_tag(&peer_five, 5); 32],
+            vec![key_tag(&sender, 2); 32],
+        ]
+    );
+    assert_eq!(h.controller.active_sender_key_index(), Some(2));
+
+    // The same generations again install nothing.
+    h.controller.refresh().expect("idempotent refresh");
+    assert_eq!(h.reads(), 2);
+    assert_eq!(h.sink.ops().len(), 4);
+
+    // A receiver generation bump installs that receiver, then re-installs and re-activates the sender.
+    h.set_response(Ok(generation_resource(
+        Some((&sender, 2)),
+        &[(&peer_zero, 17), (&peer_five, 5)],
+    )));
+    h.controller.refresh().expect("receiver bump");
+    assert_eq!(
+        h.sink.ops()[4..],
+        [
+            format!("install:{peer_zero}:1"),
+            format!("install:{sender}:2"),
+            format!("activate:{sender}:2"),
         ]
     );
 
-    // Verify HKDF-SHA256 derived key bytes match RFC 5869 directly.
-    let expected_active_hkdf = hkdf_sha256(
-        &raw_key_active,
-        b"onesay-e2ee-salt",
-        b"onesay.e2ee:local_user:1",
-        32,
-    )
-    .expect("hkdf");
-    let installed = sink.installed_bytes.lock().unwrap();
-    let active_entry = installed
-        .iter()
-        .find(|(id, idx, _)| id == "local_user" && *idx == 1)
-        .expect("active installed");
-    assert_eq!(active_entry.2, expected_active_hkdf);
+    // A local track published later gets the active sender index through the sink again.
+    h.controller.on_local_track_published().expect("re-activate");
+    assert_eq!(h.sink.ops().last().unwrap(), &format!("activate:{sender}:2"));
 
-    // Transient HTTP 429 retains existing keys and increments consecutive_failures without dropping call.
-    fail_next.store(true, Ordering::SeqCst);
-    assert!(!poller.refresh_once());
-    let stats_after_429 = poller.stats();
-    assert_eq!(stats_after_429.installed_key_count, 3);
-    assert_eq!(stats_after_429.active_sender_epoch, Some(1));
-    assert_eq!(stats_after_429.active_sender_key_index, Some(1));
-    assert_eq!(stats_after_429.consecutive_failures, 1);
-    let recorded_errs = errors_seen.lock().unwrap();
-    assert_eq!(recorded_errs.len(), 1);
-    assert!(recorded_errs[0].retained_existing_keys);
+    // No periodic read was ever scheduled.
+    assert!(h.scheduler.delays().is_empty());
+    assert_eq!(h.scheduler.pending_count(), 0);
+    assert_eq!(h.reads(), 3);
+    assert_eq!(h.failures(), 0);
+}
 
-    // Background polling start/stop exits cleanly.
-    poller.start(false);
-    poller.stop();
+#[test]
+fn media_key_controller_records_the_sender_only_after_activation_so_a_failed_activation_retries() {
+    let sender = media_identity('a');
+    let peer = media_identity('b');
+    let h = MediaKeyHarness::new(Ok(generation_resource(Some((&sender, 2)), &[(&peer, 0)])), None);
+    *h.sink.activation_failures.lock().unwrap() = 1;
+
+    let err = h.controller.refresh().expect_err("the failed activation surfaces from refresh");
+    assert_eq!(err.error_type, "test.frame_cryptor_unavailable");
+    assert_eq!(
+        h.sink.ops(),
+        vec![
+            format!("install:{peer}:0"),
+            format!("install:{sender}:2"),
+            format!("activate:{sender}:2"),
+        ]
+    );
+    assert_eq!(h.controller.active_sender_key_index(), None);
+
+    // The receiver stays installed; the sender was never recorded, so it is installed and activated again.
+    h.controller.refresh().expect("refresh after the failed activation");
+    assert_eq!(
+        h.sink.ops()[3..],
+        [format!("install:{sender}:2"), format!("activate:{sender}:2")]
+    );
+    assert_eq!(h.controller.active_sender_key_index(), Some(2));
+
+    // Now recorded: the same response installs nothing.
+    h.controller.refresh().expect("idempotent refresh");
+    assert_eq!(h.sink.ops().len(), 5);
+    assert_eq!(h.reads(), 3);
+    assert!(h.scheduler.delays().is_empty());
+    assert_eq!(h.failures(), 0);
+}
+
+#[test]
+fn media_key_controller_background_refresh_retries_a_failed_sender_activation() {
+    let sender = media_identity('a');
+    let peer = media_identity('b');
+    let h = MediaKeyHarness::new(Ok(generation_resource(Some((&sender, 2)), &[(&peer, 0)])), None);
+    h.controller.refresh().expect("join");
+    assert_eq!(h.sink.ops().len(), 3);
+
+    *h.sink.activation_failures.lock().unwrap() = 1;
+    h.set_response(Ok(generation_resource(Some((&sender, 3)), &[(&peer, 0)])));
+    h.controller
+        .on_rotation_notice(&rotation_notice(E2EE_ROOM, &sender, 3, "member_revoked"));
+    assert_eq!(h.reads(), 2);
+    assert_eq!(
+        h.sink.ops()[3..],
+        [format!("install:{sender}:3"), format!("activate:{sender}:3")]
+    );
+    assert_eq!(h.controller.active_sender_key_index(), Some(2));
+    assert_eq!(h.scheduler.delays(), vec![Duration::from_secs(1)]);
+    assert_eq!(h.failures(), 0);
+
+    // The one-shot retry installs and activates the sender again.
+    assert!(h.scheduler.fire_next());
+    assert_eq!(h.reads(), 3);
+    assert_eq!(
+        h.sink.ops()[5..],
+        [format!("install:{sender}:3"), format!("activate:{sender}:3")]
+    );
+    assert_eq!(h.controller.active_sender_key_index(), Some(3));
+    assert_eq!(h.scheduler.pending_count(), 0);
+    assert_eq!(h.scheduler.delays().len(), 1);
+    assert_eq!(h.failures(), 0);
+}
+
+#[test]
+fn media_key_controller_fails_closed_on_invalid_generation_responses() {
+    let sender = media_identity('a');
+    let peer = media_identity('b');
+    let valid = generation_resource(Some((&sender, 2)), &[(&peer, 3)]);
+
+    let mut cases: Vec<(&str, RTCMediaKeysResource)> = Vec::new();
+    let mut only_keys = valid.clone();
+    only_keys.receivers[0].current_key = None;
+    only_keys.receivers[0].keys = Some(vec![RTCMediaKeyEntry {
+        epoch: 63_115_200,
+        key_index: 0,
+        starts_at: "2030-01-01T00:00:00Z".to_string(),
+        ends_at: "2030-01-01T00:00:30Z".to_string(),
+        key: base64_encode_std(&[7u8; 32]),
+    }]);
+    cases.push(("receiver with only keys", only_keys));
+    let mut no_sender_key = valid.clone();
+    no_sender_key.sender.as_mut().unwrap().current_key = None;
+    cases.push(("sender without current_key", no_sender_key));
+    let mut wrong_index = valid.clone();
+    wrong_index.receivers[0].current_key.as_mut().unwrap().key_index = 4;
+    cases.push(("key_index != key_generation % 16", wrong_index));
+    let mut unknown_model = valid.clone();
+    unknown_model.key_model = Some("epoch".to_string());
+    cases.push(("unknown key_model", unknown_model));
+    let mut duplicate = valid.clone();
+    let repeated = duplicate.receivers[0].clone();
+    duplicate.receivers.push(repeated);
+    cases.push(("duplicate receiver", duplicate));
+    let mut collision = valid.clone();
+    collision.sender.as_mut().unwrap().publisher_identity = peer.clone();
+    cases.push(("sender collides with receiver", collision));
+    let mut other_connection = valid.clone();
+    other_connection.connection_id = "conn_other".to_string();
+    cases.push(("other connection", other_connection));
+    let mut other_generation = valid.clone();
+    other_generation.connection_generation = 2;
+    cases.push(("other connection generation", other_generation));
+    let mut not_e2ee = valid.clone();
+    not_e2ee.media_encryption = "none".to_string();
+    cases.push(("media_encryption", not_e2ee));
+    let mut bad_issued = valid.clone();
+    bad_issued.issued_at = "not-a-time".to_string();
+    cases.push(("issued_at", bad_issued));
+    let mut short_key = valid.clone();
+    short_key.receivers[0].current_key.as_mut().unwrap().key = base64_encode_std(&[1u8; 16]);
+    cases.push(("16-byte key", short_key));
+    let mut upper_identity = valid.clone();
+    upper_identity.receivers[0].publisher_identity = peer.to_uppercase();
+    cases.push(("identity format", upper_identity));
+    let mut unsafe_generation = valid.clone();
+    let key = unsafe_generation.receivers[0].current_key.as_mut().unwrap();
+    key.key_generation = 9_007_199_254_740_992;
+    key.key_index = 0;
+    cases.push(("generation above 2^53-1", unsafe_generation));
+    let mut too_many = valid.clone();
+    too_many.receivers = (0..65)
+        .map(|n| RTCMediaKeyReceiver {
+            publication_id: None,
+            publisher_identity: format!("{n:032x}"),
+            keys: None,
+            current_key: Some(generation_key(&format!("{n:032x}"), 1)),
+        })
+        .collect();
+    cases.push(("65 receivers", too_many));
+
+    for (label, resource) in cases {
+        let secret = resource
+            .receivers
+            .first()
+            .and_then(|r| r.current_key.as_ref())
+            .map(|k| k.key.clone())
+            .unwrap_or_default();
+        let h = MediaKeyHarness::new(Ok(resource), None);
+        let err = h.controller.refresh().expect_err(label);
+        assert_eq!(err.error_type, "sdk.rtc_encryption", "{label}");
+        assert_eq!(err.raw_code, "resource_state_invalid", "{label}");
+        assert!(!err.retryable, "{label}");
+        assert!(h.sink.ops().is_empty(), "{label}: zero installs");
+        if !secret.is_empty() {
+            assert!(!format!("{err} {err:?}").contains(&secret), "{label}: no key bytes in errors");
+        }
+    }
+}
+
+#[test]
+fn media_key_controller_legacy_epochs_install_receivers_then_reversed_sender() {
+    let sender = media_identity('a');
+    let peer = media_identity('b');
+    // issued_at 00:00:10 -> current epoch floor(issued_ms / 30000) = 63115200 (key_index 0).
+    let epoch = 63_115_200i64;
+    let entries = |identity: &str| {
+        vec![
+            RTCMediaKeyEntry {
+                epoch,
+                key_index: 0,
+                starts_at: "2030-01-01T00:00:00Z".to_string(),
+                ends_at: "2030-01-01T00:00:30Z".to_string(),
+                key: base64_encode_std(&[key_tag(identity, epoch); 32]),
+            },
+            RTCMediaKeyEntry {
+                epoch: epoch + 1,
+                key_index: 1,
+                starts_at: "2030-01-01T00:00:30Z".to_string(),
+                ends_at: "2030-01-01T00:01:00Z".to_string(),
+                key: base64_encode_std(&[key_tag(identity, epoch + 1); 32]),
+            },
+        ]
+    };
+    let legacy = RTCMediaKeysResource {
+        connection_id: E2EE_CONNECTION.to_string(),
+        connection_generation: 1,
+        media_encryption: "e2ee".to_string(),
+        key_model: None,
+        root_version: "1".to_string(),
+        issued_at: "2030-01-01T00:00:10Z".to_string(),
+        expires_at: Some("2030-01-01T00:01:00Z".to_string()),
+        sender: Some(RTCMediaKeySender {
+            publisher_identity: sender.clone(),
+            keys: Some(entries(&sender)),
+            current_key: None,
+        }),
+        receivers: vec![RTCMediaKeyReceiver {
+            publication_id: Some("pub_1".to_string()),
+            publisher_identity: peer.clone(),
+            keys: Some(entries(&peer)),
+            current_key: None,
+        }],
+    };
+
+    let h = MediaKeyHarness::new(Ok(legacy.clone()), None);
+    h.controller.refresh().expect("legacy refresh");
+    assert_eq!(
+        h.sink.ops(),
+        vec![
+            format!("install:{peer}:0"),
+            format!("install:{peer}:1"),
+            format!("install:{sender}:1"),
+            format!("install:{sender}:0"),
+            format!("activate:{sender}:0"),
+        ]
+    );
+    assert_eq!(h.controller.active_sender_key_index(), Some(0));
+
+    let mut wide_window = legacy.clone();
+    wide_window.expires_at = Some("2030-01-01T00:01:11Z".to_string());
+    let mut wrong_epoch = legacy.clone();
+    wrong_epoch.receivers[0].keys.as_mut().unwrap()[0].epoch = epoch - 1;
+    let mut no_expiry = legacy;
+    no_expiry.expires_at = None;
+    for (label, resource) in [
+        ("expiry window over 60 s", wide_window),
+        ("epoch not current", wrong_epoch),
+        ("missing expires_at", no_expiry),
+    ] {
+        let h = MediaKeyHarness::new(Ok(resource), None);
+        let err = h.controller.refresh().expect_err(label);
+        assert_eq!(err.error_type, "sdk.rtc_encryption", "{label}");
+        assert!(h.sink.ops().is_empty(), "{label}");
+    }
+}
+
+#[test]
+fn media_key_controller_rotation_notice_reads_once_for_a_newer_generation_only() {
+    let sender = media_identity('a');
+    let peer = media_identity('b');
+    let h = MediaKeyHarness::new(Ok(generation_resource(Some((&sender, 2)), &[(&peer, 0)])), None);
+    h.controller.refresh().expect("join");
+    assert_eq!(h.reads(), 1);
+
+    let mut ignored: Vec<Vec<u8>> = vec![
+        rotation_notice(E2EE_ROOM, &peer, 0, "member_revoked"),
+        rotation_notice("room_other", &peer, 9, "member_revoked"),
+        rotation_notice(E2EE_ROOM, &peer, 9, "rotated"),
+        rotation_notice(E2EE_ROOM, &peer.to_uppercase(), 9, "member_revoked"),
+        b"{not json".to_vec(),
+        Vec::new(),
+        vec![b' '; 513],
+    ];
+    for body in [
+        format!(r#"{{"v":1,"room_id":"{E2EE_ROOM}","publisher_identity":"{peer}","key_generation":9,"reason":"member_revoked","extra":1}}"#),
+        format!(r#"{{"v":1,"room_id":"{E2EE_ROOM}","publisher_identity":"{peer}","key_generation":9}}"#),
+        format!(r#"{{"v":1,"room_id":"{E2EE_ROOM}","publisher_identity":"{peer}","key_generation":true,"reason":"member_revoked"}}"#),
+        format!(r#"{{"v":1,"room_id":"{E2EE_ROOM}","publisher_identity":"{peer}","key_generation":9.5,"reason":"member_revoked"}}"#),
+        format!(r#"{{"v":1,"room_id":"{E2EE_ROOM}","publisher_identity":"{peer}","key_generation":"9","reason":"member_revoked"}}"#),
+        format!(r#"{{"v":2,"room_id":"{E2EE_ROOM}","publisher_identity":"{peer}","key_generation":9,"reason":"member_revoked"}}"#),
+        format!(r#"{{"v":1,"v":1,"room_id":"{E2EE_ROOM}","publisher_identity":"{peer}","key_generation":9,"reason":"member_revoked"}}"#),
+    ] {
+        ignored.push(body.into_bytes());
+    }
+    for payload in &ignored {
+        h.controller.on_rotation_notice(payload);
+    }
+    assert_eq!(h.reads(), 1, "invalid or stale notices make zero reads");
+
+    // Peer-origin, lossy or other-topic data never reaches the controller.
+    let fresh = rotation_notice(E2EE_ROOM, &peer, 3, "member_revoked");
+    h.controller.on_data_received(&fresh, Some(E2EE_ROTATION_TOPIC), true, true);
+    h.controller.on_data_received(&fresh, Some(E2EE_ROTATION_TOPIC), false, false);
+    h.controller.on_data_received(&fresh, Some("chat"), true, false);
+    h.controller.on_data_received(&fresh, None, true, false);
+    assert_eq!(h.reads(), 1);
+
+    h.set_response(Ok(generation_resource(Some((&sender, 2)), &[(&peer, 3)])));
+    h.controller.on_data_received(&fresh, Some(E2EE_ROTATION_TOPIC), true, false);
+    assert_eq!(h.reads(), 2, "a server-origin notice with a newer generation reads once");
+    assert_eq!(
+        h.sink.ops()[3..],
+        [
+            format!("install:{peer}:3"),
+            format!("install:{sender}:2"),
+            format!("activate:{sender}:2"),
+        ]
+    );
+
+    // The same generation again is a duplicate: zero reads.
+    h.controller.on_rotation_notice(&fresh);
+    assert_eq!(h.reads(), 2);
+    assert!(h.scheduler.delays().is_empty());
+}
+
+#[test]
+fn media_key_controller_ignores_self_notice_on_subscribe_only_connection() {
+    let local = media_identity('d');
+    let peer = media_identity('b');
+    let h = MediaKeyHarness::new(Ok(generation_resource(None, &[(&peer, 1)])), Some(local.clone()));
+    h.controller.refresh().expect("join");
+    h.controller.on_rotation_notice(&rotation_notice(E2EE_ROOM, &local, 4, "permission_downgraded"));
+    assert_eq!(h.reads(), 1);
+    assert_eq!(h.controller.active_sender_key_index(), None);
+}
+
+#[test]
+fn media_key_controller_coalesces_a_notice_during_an_inflight_refresh() {
+    let sender = media_identity('a');
+    let peer = media_identity('b');
+    // `in_flight_read_generation` is what the blocked in-flight read returns for the peer.
+    for (in_flight_read_generation, expected_reads) in [(4, 1), (0, 2)] {
+        let h = Arc::new(MediaKeyHarness::new(
+            Ok(generation_resource(Some((&sender, 2)), &[(&peer, 0)])),
+            None,
+        ));
+        h.set_gate(false);
+        let joining = Arc::clone(&h);
+        let join = thread::spawn(move || joining.controller.refresh());
+        while h.reads() == 0 {
+            thread::yield_now();
+        }
+        // In flight: the notice is queued, not read.
+        h.controller
+            .on_rotation_notice(&rotation_notice(E2EE_ROOM, &peer, 4, "publisher_joined"));
+        assert_eq!(h.reads(), 1);
+        h.set_response(Ok(generation_resource(
+            Some((&sender, 2)),
+            &[(&peer, in_flight_read_generation)],
+        )));
+        h.set_gate(true);
+        join.join().expect("join thread").expect("refresh");
+        // A notice the in-flight read already satisfied needs no trailing read; otherwise one runs.
+        assert_eq!(h.reads(), expected_reads, "generation {in_flight_read_generation}");
+        assert!(h.sink.ops().contains(&format!("install:{peer}:{in_flight_read_generation}")));
+    }
+}
+
+#[test]
+fn media_key_controller_backs_off_one_shot_then_reports_once_and_never_polls() {
+    let sender = media_identity('a');
+    let peer = media_identity('b');
+    let h = MediaKeyHarness::new(Ok(generation_resource(Some((&sender, 2)), &[(&peer, 0)])), None);
+    h.controller.refresh().expect("join");
+    assert!(h.scheduler.delays().is_empty(), "a successful refresh schedules nothing");
+
+    h.set_response(Err(rate_limited_error()));
+    h.controller
+        .on_rotation_notice(&rotation_notice(E2EE_ROOM, &peer, 1, "member_revoked"));
+    assert_eq!(h.reads(), 2);
+    while h.scheduler.fire_next() {}
+    assert_eq!(
+        h.scheduler.delays(),
+        [1, 2, 4, 8, 16].map(Duration::from_secs).to_vec(),
+        "1 + 5 bounded one-shot retries"
+    );
+    assert_eq!(h.reads(), 7);
+    assert_eq!(h.failures(), 1, "failed is called once after the retries");
+    assert_eq!(h.failures.lock().unwrap()[0].error_type, "sdk.http_rate_limited");
+    assert_eq!(h.sink.ops().len(), 3, "installed keys stay, nothing is removed");
+
+    // Reconnected resets the backoff and reads once.
+    h.controller.on_reconnected();
+    assert_eq!(h.reads(), 8);
+    assert_eq!(h.scheduler.pending_count(), 1);
+    h.controller.dispose();
+    while h.scheduler.fire_next() {}
+    assert_eq!(h.reads(), 8, "dispose cancels the pending retry");
+    assert_eq!(h.failures(), 1);
+
+    // A non-retryable failure reports once with no retry.
+    let denied = MediaKeyHarness::new(Ok(generation_resource(Some((&sender, 2)), &[(&peer, 0)])), None);
+    denied.controller.refresh().expect("join");
+    denied.set_response(Err(OneSayError::response_invalid("denied", Some(403), None)));
+    denied
+        .controller
+        .on_rotation_notice(&rotation_notice(E2EE_ROOM, &peer, 1, "member_revoked"));
+    assert_eq!(denied.reads(), 2);
+    assert_eq!(denied.failures(), 1);
+    assert!(denied.scheduler.delays().is_empty());
+
+    // A successful background refresh schedules nothing either.
+    let healthy = MediaKeyHarness::new(Ok(generation_resource(Some((&sender, 2)), &[(&peer, 0)])), None);
+    healthy.controller.refresh().expect("join");
+    healthy.set_response(Ok(generation_resource(Some((&sender, 2)), &[(&peer, 1)])));
+    healthy
+        .controller
+        .on_rotation_notice(&rotation_notice(E2EE_ROOM, &peer, 1, "member_revoked"));
+    assert_eq!(healthy.reads(), 2);
+    assert!(healthy.scheduler.delays().is_empty());
+    assert_eq!(healthy.scheduler.pending_count(), 0);
+}
+
+#[test]
+fn media_key_controller_self_heals_on_unknown_track_and_encryption_error() {
+    let sender = media_identity('a');
+    let peer = media_identity('b');
+    let h = MediaKeyHarness::new(Ok(generation_resource(Some((&sender, 2)), &[(&peer, 0)])), None);
+    h.controller.refresh().expect("join");
+
+    h.controller.on_track_subscribed(&peer);
+    h.controller.on_track_subscribed("not-a-media-identity");
+    assert_eq!(h.reads(), 1, "a known publisher or a foreign identity needs no read");
+
+    h.controller.on_track_subscribed(&media_identity('e'));
+    assert_eq!(h.reads(), 2, "an unknown publisher self-heals at once");
+    h.controller.on_encryption_error(Some(&peer));
+    assert_eq!(h.reads(), 2, "a second self-heal without progress waits one backoff step");
+    assert_eq!(h.scheduler.delays(), vec![Duration::from_secs(1)]);
+    assert!(h.scheduler.fire_next());
+    assert_eq!(h.reads(), 3);
+}
+
+#[test]
+fn server_rotation_notice_filter_requires_server_origin_reliable_topic_and_size() {
+    let payload = b"{}";
+    assert!(is_server_rotation_notice(payload, Some(E2EE_ROTATION_TOPIC), true, false));
+    assert!(!is_server_rotation_notice(payload, Some(E2EE_ROTATION_TOPIC), true, true), "peer origin");
+    assert!(!is_server_rotation_notice(payload, Some(E2EE_ROTATION_TOPIC), false, false), "lossy");
+    assert!(!is_server_rotation_notice(payload, Some("onesay.e2ee.rotate2"), true, false));
+    assert!(!is_server_rotation_notice(payload, None, true, false));
+    assert!(!is_server_rotation_notice(b"", Some(E2EE_ROTATION_TOPIC), true, false));
+    let max = vec![b' '; E2EE_MAX_ROTATION_NOTICE_BYTES];
+    assert!(is_server_rotation_notice(&max, Some(E2EE_ROTATION_TOPIC), true, false));
+    let over = vec![b' '; E2EE_MAX_ROTATION_NOTICE_BYTES + 1];
+    assert!(!is_server_rotation_notice(&over, Some(E2EE_ROTATION_TOPIC), true, false));
+    assert_eq!(E2EE_ROTATION_TOPIC, "onesay.e2ee.rotate");
+    assert_eq!(E2EE_KEYRING_SIZE, 16);
+    assert_eq!(E2EE_MAX_RECEIVERS, 64);
+    assert_eq!(E2EE_MAX_BACKOFF_RETRIES, 5);
+    assert_eq!(
+        E2EE_REFRESH_BACKOFF,
+        [1, 2, 4, 8, 16, 30].map(Duration::from_secs)
+    );
 }
 
 #[test]
@@ -924,6 +1502,7 @@ fn fetch_call_end_reason_and_transparent_livekit_connect_helpers() {
     assert_eq!(profile.ratchet_window_size, 0);
     assert_eq!(profile.failure_tolerance, -1);
     assert!(!profile.shared_key);
+    assert_eq!(profile.key_derivation_algorithm.upstream_variant(), "HKDF");
 }
 
 #[test]
@@ -975,156 +1554,50 @@ fn consent_observer_accepts_upstream_livekit_hashmap_attributes_directly() {
 }
 
 #[test]
-fn e2ee_key_poller_cancels_scheduled_activation_promptly_and_reclaims_handles() {
-    #[derive(Default)]
-    struct SimpleSink {
-        activations: Mutex<Vec<(u32, String)>>,
-    }
-    impl MediaKeySink for SimpleSink {
-        fn install_media_key(&self, _k: &[u8], _id: &str, _idx: u32) -> Result<(), OneSayError> {
-            Ok(())
-        }
-        fn activate_sender_key_index(&self, idx: u32, id: &str) -> Result<(), OneSayError> {
-            self.activations.lock().unwrap().push((idx, id.to_string()));
-            Ok(())
-        }
-    }
+fn media_key_controller_default_runtime_reads_on_a_thread_and_dispose_cancels_the_retry() {
+    let sender = media_identity('a');
+    let peer = media_identity('b');
+    let reads = Arc::new(AtomicUsize::new(0));
+    let response = Arc::new(Mutex::new(Ok(generation_resource(Some((&sender, 2)), &[(&peer, 0)]))));
+    let failures = Arc::new(AtomicUsize::new(0));
+    let sink = Arc::new(RecordingMediaKeySink::default());
 
-    let key_b64 = base64_encode_std(&[0x44u8; 32]);
-    let now_ts = parse_rfc3339_utc("2026-12-08T12:00:00Z").expect("now");
-    let phase = Arc::new(AtomicUsize::new(0));
-    let phase_clone = Arc::clone(&phase);
-
-    let fetcher: onesay_sdk::rtc::MediaKeysFetcher = Arc::new(move || {
-        let step = phase_clone.load(Ordering::SeqCst);
-        let sender_keys = match step {
-            0 => vec![
-                RTCMediaKeyEntry {
-                    epoch: 1,
-                    key_index: 1,
-                    key: key_b64.clone(),
-                    starts_at: "2026-12-08T11:59:00Z".to_string(),
-                    ends_at: "2026-12-08T12:30:00Z".to_string(),
-                },
-                // Future epoch 2 in +30 minutes.
-                RTCMediaKeyEntry {
-                    epoch: 2,
-                    key_index: 2,
-                    key: key_b64.clone(),
-                    starts_at: "2026-12-08T12:30:00Z".to_string(),
-                    ends_at: "2026-12-08T13:00:00Z".to_string(),
-                },
-            ],
-            1 => vec![
-                RTCMediaKeyEntry {
-                    epoch: 1,
-                    key_index: 1,
-                    key: key_b64.clone(),
-                    starts_at: "2026-12-08T11:59:00Z".to_string(),
-                    ends_at: "2026-12-08T12:30:00Z".to_string(),
-                },
-                // Supersede pending future epoch 2 with epoch 3 (+30 minutes).
-                RTCMediaKeyEntry {
-                    epoch: 3,
-                    key_index: 3,
-                    key: key_b64.clone(),
-                    starts_at: "2026-12-08T12:30:00Z".to_string(),
-                    ends_at: "2026-12-08T13:00:00Z".to_string(),
-                },
-            ],
-            2 => vec![
-                // No future epoch: must cancel & reap pending 30-minute activation immediately.
-                RTCMediaKeyEntry {
-                    epoch: 1,
-                    key_index: 1,
-                    key: key_b64.clone(),
-                    starts_at: "2026-12-08T11:59:00Z".to_string(),
-                    ends_at: "2026-12-08T12:30:00Z".to_string(),
-                },
-            ],
-            _ => vec![
-                RTCMediaKeyEntry {
-                    epoch: 1,
-                    key_index: 1,
-                    key: key_b64.clone(),
-                    starts_at: "2026-12-08T11:59:00Z".to_string(),
-                    ends_at: "2026-12-08T12:30:00Z".to_string(),
-                },
-                // Short-lived future epoch 4 (+25 ms) that runs to completion.
-                RTCMediaKeyEntry {
-                    epoch: 4,
-                    key_index: 4,
-                    key: key_b64.clone(),
-                    starts_at: "2026-12-08T12:00:00.025Z".to_string(),
-                    ends_at: "2026-12-08T13:00:00Z".to_string(),
-                },
-            ],
-        };
-        Ok(RTCMediaKeysResource {
-            connection_id: "conn_cancel".to_string(),
-            connection_generation: 1,
-            media_encryption: "e2ee".to_string(),
-            key_model: None,
-            root_version: "1".to_string(),
-            issued_at: "2026-12-08T11:59:00Z".to_string(),
-            expires_at: Some("2026-12-08T14:00:00Z".to_string()),
-            sender: Some(RTCMediaKeySender {
-                publisher_identity: "part_cancel".to_string(),
-                keys: Some(sender_keys),
-                current_key: None,
-            }),
-            receivers: vec![],
-        })
+    let read_count = Arc::clone(&reads);
+    let read_response = Arc::clone(&response);
+    let read: MediaKeysReader = Arc::new(move || {
+        read_count.fetch_add(1, Ordering::SeqCst);
+        read_response.lock().unwrap().clone()
     });
-
-    let sink = Arc::new(SimpleSink::default());
-    let mut cfg = E2eeKeyPollerConfig::with_fetcher(
-        "conn_cancel",
+    let mut config = MediaKeyControllerConfig::with_reader(
+        E2EE_CONNECTION,
+        E2EE_ROOM,
         1,
-        fetcher,
+        read,
         Arc::clone(&sink) as Arc<dyn MediaKeySink>,
     );
-    cfg.now_fn = Some(Arc::new(move || now_ts));
-    let poller = OneSayE2eeKeyPoller::new(cfg).expect("poller");
+    let failed = Arc::clone(&failures);
+    config.failed = Some(Arc::new(move |_| {
+        failed.fetch_add(1, Ordering::SeqCst);
+    }));
+    let controller = OneSayMediaKeyController::new(config).expect("controller");
+    controller.refresh().expect("join");
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
 
-    assert!(poller.refresh_once());
-    assert_eq!(poller.pending_activation_thread_count(), 1);
-
-    // Replacing future epoch 2 with epoch 3 wakes & reaps the old thread promptly without accumulating handles.
-    phase.store(1, Ordering::SeqCst);
-    let t0 = Instant::now();
-    assert!(poller.refresh_once());
-    assert!(
-        t0.elapsed() < Duration::from_secs(1),
-        "replacing pending activation must wake promptly, took {:?}",
-        t0.elapsed()
-    );
-    assert_eq!(poller.pending_activation_thread_count(), 1);
-
-    // Removing future epochs cancels & reaps the 30-minute waiter immediately (no lost wakeup).
-    phase.store(2, Ordering::SeqCst);
-    let t1 = Instant::now();
-    assert!(poller.refresh_once());
-    assert!(
-        t1.elapsed() < Duration::from_secs(1),
-        "cancelling pending activation must wake promptly, took {:?}",
-        t1.elapsed()
-    );
-    assert_eq!(poller.pending_activation_thread_count(), 0);
-
-    // Schedule a 25ms activation, let it fire, then verify finished handle is reclaimed on next poll.
-    phase.store(3, Ordering::SeqCst);
-    assert!(poller.refresh_once());
-    let wait_start = Instant::now();
-    while poller.stats().active_sender_epoch != Some(4) && wait_start.elapsed() < Duration::from_secs(2) {
-        thread::sleep(Duration::from_millis(10));
+    *response.lock().unwrap() = Err(rate_limited_error());
+    controller.on_rotation_notice(&rotation_notice(E2EE_ROOM, &peer, 1, "member_revoked"));
+    let started = Instant::now();
+    while reads.load(Ordering::SeqCst) < 2 && started.elapsed() < Duration::from_secs(10) {
+        thread::yield_now();
     }
-    assert_eq!(poller.stats().active_sender_epoch, Some(4));
+    assert_eq!(reads.load(Ordering::SeqCst), 2, "the notice read runs off the caller's thread");
 
-    phase.store(0, Ordering::SeqCst);
-    assert!(poller.refresh_once());
-    assert_eq!(poller.pending_activation_thread_count(), 0);
-    poller.stop();
+    // The failed read arms one 1 s one-shot retry; dispose cancels it before it fires.
+    controller.dispose();
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    assert_eq!(failures.load(Ordering::SeqCst), 0);
+    assert!(controller.is_disposed());
+    assert!(controller.refresh().is_err(), "a disposed controller refuses refresh");
 }
 
 #[test]

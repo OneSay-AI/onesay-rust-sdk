@@ -2,6 +2,26 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.2.1 (preview)
+
+### Added
+
+- **Typed device pairing start, poll, and device access token exchange methods.** `OneSayControlClient` and `OneSayServerClient` now expose `create_device_pairing` (`DevicePairingStartRequest`, with optional `application_type` for `esp32_device` or `desktop_app` and optional `gateway_host`), `poll_device_pairing` (`DevicePairingPollRequest`), and `exchange_device_access_token` (`POST /v1/device-access-tokens`).
+
+### Changed
+
+- **`onesay_sdk::crypto` migrated to audited standard crates (MSRV 1.88).** Replaced the pure-`std` cryptographic, encoding, zeroization, CSPRNG, and timestamp implementations in `onesay_sdk::crypto` with audited permissive-license crates (`sha2`, `hmac`, `zeroize`, `subtle`, `base64`, `hex`, `getrandom`, and `time`) while preserving the full public `onesay_sdk::crypto` API and `#![forbid(unsafe_code)]`. Buffer zeroization (`zeroize_slice`, `zeroize_vec`, and HKDF intermediates) now uses `zeroize` volatile stores (immune to LLVM dead-store elimination), constant-time verification uses `subtle::ConstantTimeEq`, and UUIDv4 generation uses OS CSPRNG entropy via `getrandom`.
+- **`StdHttpTransport` backed by `ureq` with out-of-the-box `rustls` HTTPS support.** Replaced the hand-written `std::net::TcpStream` HTTP/1.1 loopback client with `ureq` (`>= 3.5`, `default-features = false`, default feature `rustls` enabling `rustls` + `ring` + `webpki-roots`, MSRV Rust 1.88 with `time`). Production `https://` requests now work out of the box without injecting a custom `HttpTransport`, while preserving all security invariants (`3xx` redirect refusal, streaming `max_response_bytes` limits, loopback-only plain `http://`, header/userinfo validation, explicit `proxy(None)`, and `--no-default-features` pure-Rust HTTP-only mode failing closed on `https://` with `sdk.tls_transport_required`).
+- **`OneSayMediaKeyController` replaces `OneSayE2eeKeyPoller`.** Keys are read once before `Room::connect` (an error fails the join) and read again only on a server rotation notice (LiveKit data topic `onesay.e2ee.rotate` with no sender participant), on `RoomEvent::Reconnected`, or to self-heal after an E2EE failure state or a track from a publisher whose key is not installed. A failed background read retries with one-shot backoff (1, 2, 4, 8 and 16 s), then calls `failed` once; installed keys stay and the Room stays connected. The 15 s polling loop, `start` / `stop`, `DEFAULT_E2EE_POLL_INTERVAL`, `starts_at` activation scheduling, the clock hook, the HKDF re-derivation option, `E2eePollerStats`, `E2eeKeyPollErrorEvent`, `PollErrorCallback`, `UtcClockFn` and `MediaKeysFetcher` are removed: the raw 32-byte key goes to the LiveKit key provider, which derives its own keys. `E2eeKeyPollerConfig` becomes `MediaKeyControllerConfig` (`with_control`, `with_reader`); `MediaKeySink` is unchanged. Call `on_local_track_published` on `RoomEvent::LocalTrackPublished` so a later local track uses the active sender key index.
+- **`LiveKitE2eeKeyProviderProfile` names the key derivation.** The new `key_derivation_algorithm` field (`LiveKitKeyDerivationAlgorithm::Hkdf` in `onesay_default()`) maps to upstream `KeyProviderOptions::key_derivation_algorithm`, which needs the `livekit` crate `>= 0.7.34`.
+- **Media-only encryption.** The samples pass the E2EE options as `RoomOptions::e2ee`, which encrypts audio and video only, like the JavaScript SDK. Upstream's non-deprecated `encryption` field also encrypts data packets, which not every OneSay participant can read; `e2ee` is deprecated upstream, so the samples set it inside `#[allow(deprecated)]`.
+
+### Fixed
+
+- **E2EE frame keys match the other OneSay SDKs.** `LiveKitE2eeKeyProviderProfile` and the samples select `KeyDerivationAlgorithm::HKDF` and keep upstream's default ratchet salt, so each media key yields the same frame key as in the JavaScript, Swift, Go and C++ SDKs. Earlier builds left LiveKit's native default, PBKDF2, so in a mixed E2EE call this SDK and the others could not decrypt each other's media. A 0.2.1 client and a 0.2.0 client of this SDK cannot decrypt each other either: update every Rust participant of an E2EE call together.
+- **A failed sender activation is retried.** The sender's keys count as installed only after `activate_sender_key_index` succeeds, so the next refresh after a failed activation installs and activates them again instead of skipping them.
+- **E2EE media keys install from generation responses.** From Contract Protocol 7, `getRTCMediaKeys` answers with `key_model: "generation"` and a `current_key` on the sender and on each receiver, without the epoch `keys` list. The SDK read only `keys`, so it installed no key and still reported success. `OneSayMediaKeyController` installs each `current_key` (`key_index = key_generation % 16`), refuses a generation response whose entries carry no `current_key` with an `sdk.rtc_encryption` error (`resource_state_invalid`) instead of installing nothing, and still accepts the epoch response of Contract Protocols 5 and 6.
+
 ## 0.2.0 (preview)
 
 ### Changed
