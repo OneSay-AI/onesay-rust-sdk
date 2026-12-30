@@ -42,7 +42,7 @@ Add `onesay-sdk` from GitHub in your application's `Cargo.toml`:
 
 ```toml
 [dependencies]
-onesay-sdk = { git = "https://github.com/OneSay-AI/onesay-rust-sdk.git", tag = "v0.2.1" }
+onesay-sdk = { git = "https://github.com/OneSay-AI/onesay-rust-sdk.git", tag = "v0.2.2" }
 ```
 
 When connecting directly to LiveKit WebRTC rooms, also add the unmodified upstream `livekit` crate (`>= 0.7.34`, and your async runtime) to your application's `Cargo.toml`.

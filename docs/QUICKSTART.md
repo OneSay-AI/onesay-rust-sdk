@@ -99,7 +99,26 @@ Attach `OneSayConsentStateMachine` and `OneSayConsentObserver` to your `livekit:
 - Call `observer.on_participant_attributes_changed(participant.identity().as_str(), room.local_participant().identity().as_str(), &participant.attributes(), &changed_attributes)` on `RoomEvent::ParticipantAttributesChanged`.
 - Call `observer.on_reconnected(&room.local_participant().attributes())` on `RoomEvent::Reconnected`.
 - Leave `RoomEvent::Reconnecting` intact (`observer.on_reconnecting()` is a zero-side-effect no-op).
-- Call `observer.grant_visitor_consent(Some("v1"), None)` or `observer.withdraw_visitor_consent(None)` to mutate guest consent without exposing `rejoin_secret`.
+
+Wire the visitor's two buttons to the observer; `rejoin_secret` stays inside the SDK:
+
+```rust
+// The visitor's own press sends one request; a failure is shown and never repeated by code.
+let allow_observer = observer.clone();
+allow_button.on_press(move || {
+    if allow_observer.grant_visitor_consent(Some("v1"), None).is_err() {
+        show_message("We couldn't confirm your choice. Please press again.");
+    }
+});
+let withdraw_observer = observer.clone();
+withdraw_button.on_press(move || {
+    if withdraw_observer.withdraw_visitor_consent(None).is_err() {
+        show_message("We couldn't confirm the withdrawal. Please press again.");
+    }
+});
+```
+
+**Only the visitor's own press gives or withdraws Consent.** Call the grant and withdraw methods only in the handler of that press: never at the join, on a reconnect, on a timer or in the background. One press sends one request. When it fails or no answer arrives, say that it is not confirmed and let the visitor press again; code never repeats it, even when the error is marked retryable. Until then, show Consent as unconfirmed, not as declined: the request may already have taken effect. Show Consent as withdrawn only after the request has succeeded.
 
 ## 6. E2EE media keys
 

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "name": "onesay-rust-sdk",
-  "version": "v0.2.1",
+  "version": "v0.2.2",
   "files": [
     {
       "path": ".gitattributes",
@@ -15,13 +15,13 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 8756,
-      "sha256": "46f165dec61babf2c728656fde0972dda76404ead88f5ea5a66c30d725949479"
+      "bytes": 10023,
+      "sha256": "4c4a882a8d294b8c28627b213ffde6564d8affd3939df34a18379eb20c7de54c"
     },
     {
       "path": "CHANGELOG.zh-CN.md",
-      "bytes": 8348,
-      "sha256": "5586ec059abe86224535c164f224b894800527fa214b46edc5cd04dc3ba297c7"
+      "bytes": 9566,
+      "sha256": "1e6692d8e87b107af5a4404cdee93a3d90ee72a0b3bee1dce902aafed7ef5d63"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -36,7 +36,7 @@
     {
       "path": "Cargo.toml",
       "bytes": 1463,
-      "sha256": "156f385c33cc74e341b7279b298a9c842e465d8f9529be70c3468e5532a49e3a"
+      "sha256": "7166d43447cd7af43810bee2c1e7a4c2b846c809260d1e4f0fbc217aebe04793"
     },
     {
       "path": "LICENSE",
@@ -51,12 +51,12 @@
     {
       "path": "README.md",
       "bytes": 11519,
-      "sha256": "577f3ae3dd50f219c337ce6354d307e41ef7d89de7608325a6b8d9bd07e41a4d"
+      "sha256": "9f68b49ecccf343165bf13ec5b257a6a66d3078d880c8cfc75f356ed85914107"
     },
     {
       "path": "README.zh-CN.md",
       "bytes": 11250,
-      "sha256": "a48d0b1823224207d9ee1837520bd887ab9f26632260d760ac5a0efe27ec0d38"
+      "sha256": "e9b2122831763051d53e4d2e5153c3e14fe56f5843bfa27f4dba4bb952295d49"
     },
     {
       "path": "SECURITY.md",
@@ -95,13 +95,13 @@
     },
     {
       "path": "docs/QUICKSTART.md",
-      "bytes": 12150,
-      "sha256": "cb88f845e37005bb591f51f192b5a169ad6d376e4ce0d8f7e9932d790c2287a8"
+      "bytes": 13206,
+      "sha256": "dd19918c96d87af0b2b97eaba6f5c510923fe0a75ea67c936822dd582d889783"
     },
     {
       "path": "docs/QUICKSTART.zh-CN.md",
-      "bytes": 11912,
-      "sha256": "7addc1a57ab7adc8f86ea91f2daa7e843e306c09ed3da42fcaa60a81295a45cb"
+      "bytes": 12962,
+      "sha256": "b817c24eca5415077d69485f098aa1c9b1db0ec0e1a92e5209d7cf6a86f541f2"
     },
     {
       "path": "examples/voice_agent_quickstart.rs",
@@ -130,13 +130,13 @@
     },
     {
       "path": "src/control/generated/generated_models.rs",
-      "bytes": 137853,
-      "sha256": "818f5edd9f36ed45080802877a7afafbe638c76843aa17660de603c7413ba708"
+      "bytes": 138725,
+      "sha256": "ca81c3f076226f39f728d03fa1326661344eb65fc707f753ccc976bd8b5de78c"
     },
     {
       "path": "src/control/generated/generated_spec.rs",
-      "bytes": 154612,
-      "sha256": "8dcc0e5bb5beb3bcb37f049ea159e46783b80ba27a2fa3967623e4963eb65b81"
+      "bytes": 155038,
+      "sha256": "205fbf79f96b8eb33b70b6c067fff989c844d2ff8d0a793c041eff48c16dab8a"
     },
     {
       "path": "src/control/idempotency.rs",

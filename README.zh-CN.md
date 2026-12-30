@@ -42,7 +42,7 @@
 
 ```toml
 [dependencies]
-onesay-sdk = { git = "https://github.com/OneSay-AI/onesay-rust-sdk.git", tag = "v0.2.1" }
+onesay-sdk = { git = "https://github.com/OneSay-AI/onesay-rust-sdk.git", tag = "v0.2.2" }
 ```
 
 接入实时LiveKit WebRTC房间时，请在应用自身`Cargo.toml`中同时添加未修改上游`livekit` crate（`>= 0.7.34`及所选异步运行时）。

@@ -2,6 +2,14 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.2.2（预览版）
+
+### 变更
+
+- **已提供服务的接口约定协议更新至5–11（`CURRENT_CONTRACT_PROTOCOL = 11`）**。重新生成`generated_spec.rs`与`generated_models.rs`，`SERVED_CONTRACT_PROTOCOLS`更新为`&[5, 6, 7, 8, 9, 10, 11]`并补齐协议9、10和11的摘要（SDK默认`SDK_CONTRACT_PROTOCOL`仍为`5`）；`ListDevices`与`GetDevice`现支持`OneSay-Registry-Digest`协议声明请求头，设备主体操作`GetOwnDeviceConfiguration`不再声明接受`OneSay-Registry-Digest`。
+- **`DeviceSummary`新增可选字段`call_setup`与`last_firmware_update`**。声明接口约定协议11的调用方可在`listDevices`与`getDevice`响应中读取`call_setup`与`last_firmware_update`（`Option<BTreeMap<String, JsonValue>>`）。
+- **快速入门访客内容同意示例更新为仅按键触发确认**。更新`docs/QUICKSTART.md`与`docs/QUICKSTART.zh-CN.md`，将`grant_visitor_consent`与`withdraw_visitor_consent`严格绑定在访客按键处理函数中：按一次只发一次请求，失败或未收到答复时显示为“未确认”（不显示为拒绝，也不由代码自动重试），仅在撤回请求成功后显示已撤回，`rejoin_secret`始终留在SDK里。
+
 ## 0.2.1（预览版）
 
 ### 新增

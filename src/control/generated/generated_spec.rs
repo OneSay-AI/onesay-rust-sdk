@@ -1,11 +1,11 @@
-// Code generated from OneSay canonical specs (SHA-256: 9c61a10f7e416f55ba531180885985e4fa12a9cb907fe8fcde82a05b6931a778). DO NOT EDIT.
+// Code generated from OneSay canonical specs (SHA-256: 420a29b11204e51c46186cd6f814146ba35c8abce5808ab228c44376cb5c8ca9). DO NOT EDIT.
 
 use std::fmt;
 use std::net::Ipv6Addr;
 
-pub const ONESAY_SPEC_SHA256: &str = "9c61a10f7e416f55ba531180885985e4fa12a9cb907fe8fcde82a05b6931a778";
+pub const ONESAY_SPEC_SHA256: &str = "420a29b11204e51c46186cd6f814146ba35c8abce5808ab228c44376cb5c8ca9";
 pub const DEFAULT_PRODUCTION_BASE_URL: &str = "https://api.onesay.com";
-pub const CURRENT_CONTRACT_PROTOCOL: u32 = 8;
+pub const CURRENT_CONTRACT_PROTOCOL: u32 = 11;
 pub const SDK_CONTRACT_PROTOCOL: u32 = 5;
 pub const OPERATION_COUNT: usize = 193;
 pub const ERROR_CODE_COUNT: usize = 112;
@@ -14,7 +14,7 @@ pub const IDEMPOTENCY_KEY_HEADER: &str = "Idempotency-Key";
 pub const DELEGATION_ID_HEADER: &str = "OneSay-Delegation-Id";
 pub const REQUEST_ID_HEADER: &str = "X-OneSay-Request-ID";
 
-static SERVED_CONTRACT_PROTOCOLS: &[u32] = &[5, 6, 7, 8];
+static SERVED_CONTRACT_PROTOCOLS: &[u32] = &[5, 6, 7, 8, 9, 10, 11];
 static FORBIDDEN_CLIENT_CREDENTIAL_PREFIXES: &[&str] = &["osp_"];
 
 pub fn served_contract_protocols() -> &'static [u32] {
@@ -260,6 +260,9 @@ static CONTRACT_PROTOCOLS: &[ContractProtocolSpec] = &[
     ContractProtocolSpec { version: 6, digest: "a4c96fea09f5a2f0b9dd7587208f2d85a7c51db65a6b53a283a3960d8460c24b", served: true },
     ContractProtocolSpec { version: 7, digest: "24a36dbdc049996010ac0bfe5a209967d9f23dc7f7915a7f979363eb9f1fedd5", served: true },
     ContractProtocolSpec { version: 8, digest: "4f49b0e27f0fd7c3e158ea8b64a6b3225de862aed4745483342ffbc789b60227", served: true },
+    ContractProtocolSpec { version: 9, digest: "7aafc612011dbf95ff651fcc81d7dd503045184d02ed2342c75f7d4fc177285b", served: true },
+    ContractProtocolSpec { version: 10, digest: "b3f1e7772a569b71650ce0c1c1486f4eb34395c8e16430a05ead76a56cd62432", served: true },
+    ContractProtocolSpec { version: 11, digest: "2470b44be9e7ffc33ea3adbd3036dcd50dd0f72d298d21e03ca1d6832b6b4e2c", served: true },
 ];
 
 pub fn contract_protocols() -> &'static [ContractProtocolSpec] {
@@ -1936,7 +1939,7 @@ static OPERATIONS: &[OperationSpec] = &[
         auth: OneSayAuthMode::Bearer,
         idempotency: OneSayIdempotencyMode::None,
         minimum_protocol: 1,
-        admits_registry_digest: false,
+        admits_registry_digest: true,
         is_device_principal: false,
         has_request_body: false,
         path_params: &["device_id"],
@@ -2101,7 +2104,7 @@ static OPERATIONS: &[OperationSpec] = &[
         auth: OneSayAuthMode::Bearer,
         idempotency: OneSayIdempotencyMode::None,
         minimum_protocol: 3,
-        admits_registry_digest: true,
+        admits_registry_digest: false,
         is_device_principal: true,
         has_request_body: false,
         path_params: &["device_id"],
@@ -2581,7 +2584,7 @@ static OPERATIONS: &[OperationSpec] = &[
         auth: OneSayAuthMode::Bearer,
         idempotency: OneSayIdempotencyMode::None,
         minimum_protocol: 1,
-        admits_registry_digest: false,
+        admits_registry_digest: true,
         is_device_principal: false,
         has_request_body: false,
         path_params: &[],
@@ -3742,6 +3745,7 @@ static PROTOCOL_DECLARATION_OPERATIONS: &[OneSayOperationId] = &[
     OneSayOperationId::GetArtifact,
     OneSayOperationId::GetCatalog,
     OneSayOperationId::GetConsentRequest,
+    OneSayOperationId::GetDevice,
     OneSayOperationId::GetDeviceConfigurationOptions,
     OneSayOperationId::GetDeviceConfigurationOverrides,
     OneSayOperationId::GetDeviceFlashConfiguration,
@@ -3749,7 +3753,6 @@ static PROTOCOL_DECLARATION_OPERATIONS: &[OneSayOperationId] = &[
     OneSayOperationId::GetEnvironmentDeviceConfiguration,
     OneSayOperationId::GetMerchantOrder,
     OneSayOperationId::GetOrganizationDeviceConfiguration,
-    OneSayOperationId::GetOwnDeviceConfiguration,
     OneSayOperationId::GetPayOrder,
     OneSayOperationId::GetProjectDeviceConfiguration,
     OneSayOperationId::GetPublishedCatalog,
@@ -3764,6 +3767,7 @@ static PROTOCOL_DECLARATION_OPERATIONS: &[OneSayOperationId] = &[
     OneSayOperationId::ListAgentDefinitions,
     OneSayOperationId::ListArtifacts,
     OneSayOperationId::ListCatalogs,
+    OneSayOperationId::ListDevices,
     OneSayOperationId::ListInboxBindings,
     OneSayOperationId::ListMerchantOrders,
     OneSayOperationId::ListMyDevices,

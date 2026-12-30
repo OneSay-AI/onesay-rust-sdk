@@ -2,6 +2,14 @@
 
 [English](CHANGELOG.md) | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.2.2 (preview)
+
+### Changed
+
+- **Served Contract Protocols updated to 5–11 (`CURRENT_CONTRACT_PROTOCOL = 11`).** Regenerated `generated_spec.rs` and `generated_models.rs` with `SERVED_CONTRACT_PROTOCOLS = &[5, 6, 7, 8, 9, 10, 11]` and pinned digests for Contract Protocols 9, 10, and 11 (the SDK default `SDK_CONTRACT_PROTOCOL` remains `5`). `ListDevices` and `GetDevice` now admit the `OneSay-Registry-Digest` protocol declaration header, and device-principal `GetOwnDeviceConfiguration` no longer advertises `admits_registry_digest`.
+- **`DeviceSummary` adds optional `call_setup` and `last_firmware_update` fields.** Callers declaring Contract Protocol 11 can read `call_setup` and `last_firmware_update` (`Option<BTreeMap<String, JsonValue>>`) on `listDevices` and `getDevice` responses.
+- **Quickstart visitor Consent example updated for press-only confirmation.** Updated `docs/QUICKSTART.md` and `docs/QUICKSTART.zh-CN.md` so `grant_visitor_consent` and `withdraw_visitor_consent` run strictly inside the visitor's button-press handlers: one press sends one request, failures are shown as unconfirmed (never as declined and never retried by code), Consent is shown as withdrawn only after the request succeeds, and `rejoin_secret` stays inside the SDK.
+
 ## 0.2.1 (preview)
 
 ### Added

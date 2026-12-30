@@ -1,4 +1,4 @@
-// Code generated from OneSay canonical specs (SHA-256: 9c61a10f7e416f55ba531180885985e4fa12a9cb907fe8fcde82a05b6931a778). DO NOT EDIT.
+// Code generated from OneSay canonical specs (SHA-256: 420a29b11204e51c46186cd6f814146ba35c8abce5808ab228c44376cb5c8ca9). DO NOT EDIT.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -2130,10 +2130,12 @@ pub struct DeviceSummary {
     pub updated_at: String,
     pub last_seen_at: Option<String>,
     pub revoked_at: Option<String>,
+    pub call_setup: Option<BTreeMap<String, JsonValue>>,
+    pub last_firmware_update: Option<BTreeMap<String, JsonValue>>,
 }
 
 impl DeviceSummary {
-    pub const WIRE_FIELDS: &'static [&'static str] = &["id", "project_id", "environment_id", "application_id", "name", "model", "status", "firmware_version", "sdk_version", "metadata", "created_at", "updated_at", "last_seen_at", "revoked_at"];
+    pub const WIRE_FIELDS: &'static [&'static str] = &["id", "project_id", "environment_id", "application_id", "name", "model", "status", "firmware_version", "sdk_version", "metadata", "created_at", "updated_at", "last_seen_at", "revoked_at", "call_setup", "last_firmware_update"];
 
     pub fn to_json_value(&self) -> JsonValue {
         let mut map = BTreeMap::new();
@@ -2154,6 +2156,12 @@ impl DeviceSummary {
         }
         if let Some(val) = &self.revoked_at {
             map.insert("revoked_at".to_string(), JsonValue::String(val.clone()));
+        }
+        if let Some(val) = &self.call_setup {
+            map.insert("call_setup".to_string(), JsonValue::Object(val.clone()));
+        }
+        if let Some(val) = &self.last_firmware_update {
+            map.insert("last_firmware_update".to_string(), JsonValue::Object(val.clone()));
         }
         JsonValue::Object(map)
     }
@@ -2179,6 +2187,14 @@ impl DeviceSummary {
             },
             revoked_at: match optional_field(obj, "revoked_at") {
                 Some(raw) => Some(decode_string_value(raw, "revoked_at")?),
+                None => None,
+            },
+            call_setup: match optional_field(obj, "call_setup") {
+                Some(raw) => Some(decode_json_object_value(raw, "call_setup")?),
+                None => None,
+            },
+            last_firmware_update: match optional_field(obj, "last_firmware_update") {
+                Some(raw) => Some(decode_json_object_value(raw, "last_firmware_update")?),
                 None => None,
             },
         })

@@ -99,7 +99,26 @@ let ((room, mut events), meta) = connect_with_token_source_async(
 - 收到`RoomEvent::ParticipantAttributesChanged`时调用`observer.on_participant_attributes_changed(participant.identity().as_str(), room.local_participant().identity().as_str(), &participant.attributes(), &changed_attributes)`。
 - 收到`RoomEvent::Reconnected`时调用`observer.on_reconnected(&room.local_participant().attributes())`。
 - 收到`RoomEvent::Reconnecting`时保持订阅与状态不变（`observer.on_reconnecting()`零副作用）。
-- 调用`observer.grant_visitor_consent(Some("v1"), None)`或`observer.withdraw_visitor_consent(None)`即可在不暴露`rejoin_secret`的前提下变更访客同意状态。
+
+把访客的两个按钮接到观察器上，`rejoin_secret`始终留在SDK里：
+
+```rust
+// 由访客自己按下，按一次只发一次请求；失败时告诉访客，代码不重发。
+let allow_observer = observer.clone();
+allow_button.on_press(move || {
+    if allow_observer.grant_visitor_consent(Some("v1"), None).is_err() {
+        show_message("We couldn't confirm your choice. Please press again.");
+    }
+});
+let withdraw_observer = observer.clone();
+withdraw_button.on_press(move || {
+    if withdraw_observer.withdraw_visitor_consent(None).is_err() {
+        show_message("We couldn't confirm the withdrawal. Please press again.");
+    }
+});
+```
+
+**只有访客自己按下，才能给出或撤回用户同意。** 授予和撤回方法只能在访客按下按钮的处理函数里调用，不能在加入、重连、定时器或后台调用。按一次只发一次请求。请求失败或没有收到答复时，告诉访客尚未确认，由访客再按一次；即使错误标记为可重试，也不要用代码自动重发。收到确认之前，状态应显示为“未确认”，不要显示为“未同意”，因为请求可能已经生效。只有撤回请求成功后，才能显示已撤回。
 
 ## 6. E2EE媒体密钥
 
